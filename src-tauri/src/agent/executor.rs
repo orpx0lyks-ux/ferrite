@@ -1,0 +1,485 @@
+//! Boucle de l'agent : demander au modèle, exécuter ses outils, recommencer.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tokio_util::sync::CancellationToken;
+
+use super::operations::{ToolContext, ToolError};
+use super::permissions::{ApprovalRequest, Approvals, Decision};
+use super::{AgentEvent, EventSink};
+use crate::ai::client::{ChatClient, ChatError};
+use crate::ai::streaming::{Completion, Delta, VisibleText};
+use crate::ai::{context, prompts, tool_calling};
+use crate::error::{AppError, Result};
+use crate::security::Sandbox;
+use crate::sessions::{Database, OpStatus, Role, ToolCall, now_ms};
+use crate::settings::{AiSettings, ToolMode};
+use crate::mcp::McpManager;
+use crate::settings::McpServerConfig;
+use crate::terminal::process::CommandOutput;
+
+/// Au-delà, le même appel répété à l'identique arrête la boucle.
+const MAX_REPEATS: usize = 4;
+
+#[derive(Default, Clone, Serialize)]
+pub struct Snapshot {
+    pub running: bool,
+    pub content: String,
+    pub reasoning: String,
+    pub activity: String,
+    pub approvals: Vec<ApprovalRequest>,
+}
+
+struct Run {
+    cancel: CancellationToken,
+    live: Arc<Mutex<Snapshot>>,
+}
+
+/// Mémoire de travail d'une session, non persistée.
+#[derive(Default)]
+pub struct SessionMemory {
+    /// Empreinte des fichiers tels que l'agent les a lus ou écrits.
+    pub seen: HashMap<String, String>,
+    pub last_output: Option<CommandOutput>,
+}
+
+pub struct Agent {
+    pub(super) db: Arc<Database>,
+    pub(super) sink: Arc<dyn EventSink>,
+    pub(super) approvals: Approvals,
+    pub(super) memory: Mutex<HashMap<String, SessionMemory>>,
+    runs: Mutex<HashMap<String, Run>>,
+    pub(super) mcp: McpManager,
+    /// Serveurs ayant refusé l'API native d'outils.
+    prompt_only: Mutex<HashSet<String>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Agent {
+    pub fn new(db: Arc<Database>, sink: Arc<dyn EventSink>) -> Arc<Self> {
+        Arc::new(Self {
+            db,
+            sink,
+            approvals: Approvals::default(),
+            memory: Mutex::default(),
+            runs: Mutex::default(),
+            mcp: McpManager::default(),
+            prompt_only: Mutex::default(),
+        })
+    }
+
+    pub fn is_running(&self, session: &str) -> bool {
+        lock(&self.runs).contains_key(session)
+    }
+
+    pub fn snapshot(&self, session: &str) -> Snapshot {
+        let mut s = lock(&self.runs).get(session).map(|r| lock(&r.live).clone()).unwrap_or_default();
+        s.approvals = self.approvals.pending(session);
+        s
+    }
+
+    pub fn stop(&self, session: &str) {
+        if let Some(r) = lock(&self.runs).get(session) {
+            r.cancel.cancel();
+        }
+    }
+
+    /// Arrête la session et attend que sa boucle soit réellement terminée.
+    pub async fn stop_and_wait(&self, session: &str) {
+        self.stop(session);
+        while self.is_running(session) {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        lock(&self.memory).remove(session);
+    }
+
+    pub fn resolve(&self, approval: &str, decision: Decision) -> bool {
+        self.approvals.resolve(approval, decision)
+    }
+
+    /// Enregistre la demande et lance la boucle en arrière-plan.
+    pub fn send(self: &Arc<Self>, session_id: &str, text: &str) -> Result<()> {
+        if text.trim().is_empty() {
+            return Err(AppError::msg("Le message est vide"));
+        }
+        let session = self.db.session(session_id)?;
+        let settings = self.db.effective_ai_settings(&session)?;
+        let mcp: Vec<McpServerConfig> = self.db.settings()?.mcp_servers.into_iter().filter(|s| s.enabled).collect();
+        let sandbox = Sandbox::new(session.workspace.as_ref())?;
+        let cancel = CancellationToken::new();
+        let live = Arc::new(Mutex::new(Snapshot { running: true, ..Default::default() }));
+        {
+            let mut runs = lock(&self.runs);
+            if runs.contains_key(session_id) {
+                return Err(AppError::msg("L'agent travaille déjà dans cette session"));
+            }
+            runs.insert(session_id.into(), Run { cancel: cancel.clone(), live: live.clone() });
+        }
+        let (agent, id) = (self.clone(), session_id.to_string());
+        // La garde libère la session même si la boucle panique.
+        let guard = RunGuard { agent: agent.clone(), session: id.clone(), status: "error" };
+        let message = self.db.add_message(session_id, Role::User, text.trim(), "", &[], None)?;
+        self.db.set_session_status(session_id, "running")?;
+        self.sink.emit(session_id, AgentEvent::Message { message });
+        tokio::spawn(async move {
+            let mut guard = guard;
+            agent.mcp.retain(&mcp).await;
+            let turn = Turn { agent: &agent, id: &id, settings, mcp, sandbox, cancel, live };
+            guard.status = match turn.run().await {
+                Ok(()) => "done",
+                Err(AppError::Cancelled) => "interrupted",
+                Err(e) => {
+                    agent.notice(&id, &e.to_string());
+                    "error"
+                }
+            };
+        });
+        Ok(())
+    }
+
+    fn notice(&self, session: &str, text: &str) {
+        if let Ok(message) = self.db.add_message(session, Role::Notice, text, "", &[], None) {
+            self.sink.emit(session, AgentEvent::Message { message });
+        }
+    }
+}
+
+struct RunGuard {
+    agent: Arc<Agent>,
+    session: String,
+    status: &'static str,
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        self.agent.approvals.clear(&self.session);
+        let _ = self.agent.db.set_session_status(&self.session, self.status);
+        lock(&self.agent.runs).remove(&self.session);
+        self.agent.sink.emit(&self.session, AgentEvent::Finished { status: self.status.into() });
+    }
+}
+
+struct Turn<'a> {
+    agent: &'a Arc<Agent>,
+    id: &'a str,
+    settings: AiSettings,
+    /// Serveurs MCP activés.
+    mcp: Vec<McpServerConfig>,
+    sandbox: Sandbox,
+    cancel: CancellationToken,
+    live: Arc<Mutex<Snapshot>>,
+}
+
+impl Turn<'_> {
+    fn emit(&self, e: AgentEvent) {
+        self.agent.sink.emit(self.id, e);
+    }
+
+    fn activity(&self, label: &str) {
+        lock(&self.live).activity = label.into();
+        self.emit(AgentEvent::Activity { label: label.into() });
+    }
+
+    async fn run(&self) -> Result<()> {
+        let client = ChatClient::new(&self.settings.base_url)?;
+        let mut last_call: Option<(String, usize)> = None;
+        for _ in 0..self.settings.max_steps {
+            let done = self.ask(&client).await?;
+            let cancelled = self.cancel.is_cancelled();
+
+            let (mut text, mut raw) = (done.content, done.tool_calls);
+            raw.retain(|c| !c.name.is_empty() || !c.arguments.is_empty());
+            if raw.is_empty() {
+                // Appel écrit dans le texte, voire dans la réflexion.
+                let (rest, calls) = tool_calling::extract_text_calls(&text);
+                (text, raw) = (rest, calls);
+                if raw.is_empty() && text.trim().is_empty() {
+                    raw = tool_calling::extract_text_calls(&done.reasoning).1;
+                }
+            }
+            if cancelled {
+                // Un appel interrompu peut être incomplet : on ne garde que le texte.
+                raw.clear();
+            }
+            let calls: Vec<_> = raw.into_iter().map(tool_calling::validate).collect();
+            let wire: Vec<ToolCall> = calls.iter().map(|c| c.0.clone()).collect();
+            let mut message_id = 0;
+            if !text.trim().is_empty() || !wire.is_empty() || !done.reasoning.trim().is_empty() {
+                let m = self.agent.db.add_message(
+                    self.id,
+                    Role::Assistant,
+                    text.trim(),
+                    done.reasoning.trim(),
+                    &wire,
+                    None,
+                )?;
+                message_id = m.id;
+                self.emit(AgentEvent::Message { message: m });
+            }
+            {
+                let mut live = lock(&self.live);
+                live.content.clear();
+                live.reasoning.clear();
+            }
+            if cancelled {
+                return Err(AppError::Cancelled);
+            }
+            if calls.is_empty() {
+                if done.finish_reason.as_deref() == Some("length") {
+                    let m = "Réponse coupée : la longueur maximale est atteinte. Augmenter « Réponse maximale » ou \
+                             demander de continuer.";
+                    self.agent.notice(self.id, m);
+                } else if text.trim().is_empty() {
+                    return Err(AppError::msg("Le modèle a renvoyé une réponse vide. Reformuler ou relancer la demande."));
+                }
+                return Ok(());
+            }
+
+            for (call, valid) in calls {
+                let key = format!("{} {}", call.name, call.arguments);
+                let repeats = match &last_call {
+                    Some((k, n)) if *k == key => n + 1,
+                    _ => 1,
+                };
+                last_call = Some((key, repeats));
+                if repeats > MAX_REPEATS {
+                    return Err(AppError::msg(format!(
+                        "Agent arrêté : il répète le même appel à {} sans progresser",
+                        call.name
+                    )));
+                }
+                self.execute(message_id, call, valid, repeats).await?;
+            }
+        }
+        Err(AppError::msg(format!(
+            "Limite de {} étapes atteinte. Envoyer « continue » pour poursuivre.",
+            self.settings.max_steps
+        )))
+    }
+
+    /// Interroge le modèle, en basculant sur les outils décrits en texte si nécessaire.
+    async fn ask(&self, client: &ChatClient) -> Result<Completion> {
+        let s = &self.settings;
+        let history = self.agent.db.messages(self.id)?;
+        loop {
+            let native = match s.tool_mode {
+                ToolMode::Native => true,
+                ToolMode::Prompt => false,
+                ToolMode::Auto => !lock(&self.agent.prompt_only).contains(&s.base_url),
+            };
+            let tools = &tool_calling::definitions_for(!self.mcp.is_empty());
+            let mut system = prompts::system_prompt(&self.sandbox, s, &self.mcp);
+            let mut budget = (s.context_size - s.max_tokens) as usize;
+            if native {
+                budget = budget.saturating_sub(context::estimate_tokens(&tools.to_string()));
+            } else {
+                system.push_str(&prompts::tools_prompt(tools));
+            }
+            let messages = context::build(&system, &history, budget, native);
+            self.activity("Le modèle réfléchit…");
+
+            let mut view = LiveView::new(self);
+            let result = client
+                .chat(s, messages, native.then(|| tools.clone()), &self.cancel, |d| view.push(d))
+                .await;
+            view.flush();
+            match result {
+                Ok(c) => {
+                    if let (Some(p), Some(o)) = (c.prompt_tokens, c.completion_tokens) {
+                        self.emit(AgentEvent::Usage {
+                            prompt_tokens: p,
+                            completion_tokens: o,
+                            context_size: s.context_size,
+                        });
+                    }
+                    return Ok(c);
+                }
+                Err(ChatError::ToolsUnsupported(_)) if native && s.tool_mode == ToolMode::Auto => {
+                    lock(&self.agent.prompt_only).insert(s.base_url.clone());
+                }
+                Err(ChatError::ToolsUnsupported(e)) => {
+                    return Err(AppError::msg(format!(
+                        "Le serveur refuse les appels d'outils natifs ({e}). Choisir le mode « Automatique » ou \
+                         démarrer llama-server avec --jinja."
+                    )));
+                }
+                Err(ChatError::Other(e)) => return Err(e),
+            }
+        }
+    }
+
+    async fn execute(
+        &self,
+        message_id: i64,
+        call: ToolCall,
+        valid: std::result::Result<(), String>,
+        repeats: usize,
+    ) -> Result<()> {
+        let summary = summarize(&call);
+        self.activity(&summary);
+        let operation = self.agent.db.start_operation(self.id, message_id, &call, &summary)?;
+        self.emit(AgentEvent::Operation { operation: operation.clone() });
+        let mut ctx = ToolContext {
+            agent: self.agent.clone(),
+            session: self.id.into(),
+            sandbox: self.sandbox.clone(),
+            settings: self.settings.clone(),
+            cancel: self.cancel.clone(),
+            operation,
+            command_failed: false,
+            mcp: self.mcp.clone(),
+        };
+        let outcome = match valid {
+            Ok(()) => ctx.call(&call).await,
+            Err(e) => Err(ToolError::Failed(e)),
+        };
+        let failed = ctx.command_failed;
+        let mut op = ctx.operation;
+        let (status, mut result) = match outcome {
+            Ok(r) => (if failed { OpStatus::Error } else { OpStatus::Done }, r),
+            Err(ToolError::Failed(e)) => (OpStatus::Error, format!("Erreur : {e}")),
+            Err(ToolError::Rejected(r)) if r.trim().is_empty() => {
+                (OpStatus::Rejected, "L'utilisateur a refusé cette action.".into())
+            }
+            Err(ToolError::Rejected(r)) => {
+                (OpStatus::Rejected, format!("L'utilisateur a refusé cette action. Motif : {r}"))
+            }
+            Err(ToolError::Cancelled) => (OpStatus::Cancelled, "Action annulée par l'utilisateur.".into()),
+        };
+        // Un résultat ne doit pas occuper plus d'un quart du contexte environ.
+        result = truncate_middle(&result, (self.settings.context_size as usize * 3) / 4);
+        if repeats > 2 {
+            result.push_str("\n\nAttention : cet appel a déjà été fait à l'identique. Changer d'approche.");
+        }
+        op.status = status;
+        op.result = result;
+        op.finished_at = Some(now_ms());
+        self.agent.db.update_operation(&op)?;
+        self.agent.db.add_message(self.id, Role::Tool, &op.result, "", &[], Some(&op.call_id))?;
+        self.emit(AgentEvent::Operation { operation: op });
+        if status == OpStatus::Cancelled || self.cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+/// Regroupe les fragments reçus pour ne pas noyer l'interface d'événements.
+struct LiveView<'a> {
+    turn: &'a Turn<'a>,
+    visible: VisibleText,
+    content: String,
+    reasoning: String,
+    /// Dernier envoi ; `None` pour afficher le premier fragment sans attendre.
+    last: Option<Instant>,
+    writing: String,
+}
+
+impl<'a> LiveView<'a> {
+    fn new(turn: &'a Turn<'a>) -> Self {
+        Self {
+            turn,
+            visible: VisibleText::default(),
+            content: String::new(),
+            reasoning: String::new(),
+            last: None,
+            writing: String::new(),
+        }
+    }
+
+    fn push(&mut self, d: Delta) {
+        match d {
+            Delta::Content(t) => self.content.push_str(&self.visible.push(&t)),
+            Delta::Reasoning(t) => self.reasoning.push_str(&t),
+            Delta::Tool(name, _) => {
+                self.flush();
+                if self.writing != name {
+                    self.turn.activity(&format!("Préparation de {name}…"));
+                    self.writing = name;
+                }
+            }
+        }
+        if self.last.is_none_or(|t| t.elapsed() >= Duration::from_millis(40)) {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.content.is_empty() && self.reasoning.is_empty() {
+            return;
+        }
+        self.last = Some(Instant::now());
+        let (content, reasoning) = (std::mem::take(&mut self.content), std::mem::take(&mut self.reasoning));
+        {
+            let mut live = lock(&self.turn.live);
+            live.content.push_str(&content);
+            live.reasoning.push_str(&reasoning);
+        }
+        self.turn.emit(AgentEvent::Delta { content, reasoning });
+    }
+}
+
+/// Garde le début et surtout la fin, où se trouvent en général les erreurs.
+pub fn truncate_middle(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.into();
+    }
+    let head: String = s.chars().take(max / 3).collect();
+    let tail: String = s.chars().skip(n - max * 2 / 3).collect();
+    format!("{head}\n[… {} caractères retirés …]\n{tail}", n - max)
+}
+
+/// Libellé court d'un appel, affiché dans le journal.
+fn summarize(c: &ToolCall) -> String {
+    let a = |k: &str| c.arguments[k].as_str().unwrap_or("").to_string();
+    let dir = || match a("dir") {
+        d if d.is_empty() => String::new(),
+        d => format!(" dans {d}"),
+    };
+    match c.name.as_str() {
+        "read_file" => match (c.arguments["start_line"].as_i64(), c.arguments["end_line"].as_i64()) {
+            (None, None) => format!("Lecture de {}", a("path")),
+            (s, e) => format!(
+                "Lecture de {} (lignes {}–{})",
+                a("path"),
+                s.unwrap_or(1),
+                e.map_or("fin".into(), |e| e.to_string())
+            ),
+        },
+        "write_file" => format!("Écriture de {}", a("path")),
+        "create_file" => format!("Création de {}", a("path")),
+        "delete_file" => format!("Suppression de {}", a("path")),
+        "rename_file" => format!("Renommage de {} en {}", a("path"), a("new_path")),
+        "apply_patch" => format!("Modification de {}", a("path")),
+        "list_directory" => format!("Contenu de {}", if a("path").is_empty() { "la racine".into() } else { a("path") }),
+        "search_files" => format!("Recherche de fichiers « {} »", a("pattern")),
+        "search_in_files" => format!("Recherche de « {} »", a("query")),
+        "inspect_project" => "Inspection du projet".into(),
+        "detect_project_type" => "Détection du type de projet".into(),
+        "inspect_dependencies" => "Lecture des dépendances".into(),
+        "analyze_code" => format!("Analyse de {}", a("path")),
+        "find_references" => format!("Références de {}", a("symbol")),
+        "get_file_diff" => format!("Diff de {}", a("path")),
+        "run_command" => format!("Commande : {}", a("command")),
+        "build_project" => format!("Compilation du projet{}", dir()),
+        "run_tests" => format!("Exécution des tests{}", dir()),
+        "inspect_build_errors" => "Analyse des erreurs".into(),
+        "git_status" => "État Git".into(),
+        "git_diff" => "Différences Git".into(),
+        "git_log" => "Historique Git".into(),
+        "git_commit" => format!("Commit : {}", a("message")),
+        "mcp_tools" => match (a("server"), a("query")) {
+            (s, q) if q.is_empty() => format!("Outils MCP{}", if s.is_empty() { String::new() } else { format!(" de {s}") }),
+            (_, q) => format!("Recherche d'outils MCP « {q} »"),
+        },
+        "mcp_call" => format!("{} : {}", a("server"), a("tool")),
+        other => other.to_string(),
+    }
+}

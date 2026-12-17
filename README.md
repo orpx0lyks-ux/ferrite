@@ -1,0 +1,120 @@
+# Ferrite
+
+IDE agentique local pour Windows : une interface Tauri + React, tout le reste en Rust. L'agent travaille avec un modèle
+servi sur votre machine par llama.cpp. Aucune API cloud n'est nécessaire.
+
+## Démarrer
+
+1. Installer Ferrite avec `Ferrite_x.y.z_x64-setup.exe`, depuis la page
+   [Releases](https://github.com/orpx0lyks-ux/ferrite/releases/latest).
+2. Placer `Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf` (environ 18,6 Go) dans `models\`.
+3. Démarrer le serveur :
+
+   ```powershell
+   .\scripts\demarrer-modele.ps1
+   ```
+
+4. Lancer Ferrite, créer une session et choisir le dossier du projet.
+
+Tout serveur compatible OpenAI convient. L'adresse, le modèle, la température et la taille du contexte se règlent dans
+**Paramètres**, pour toute l'application ou pour une seule session. La taille du contexte doit être la même que celle
+du serveur.
+
+## Autorisations de l'agent
+
+| Action | Tout valider | Modifications automatiques |
+| --- | --- | --- |
+| Lire, chercher, analyser | libre | libre |
+| Créer ou modifier un fichier | à valider | appliqué, puis révisable |
+| Compiler ou tester avec une commande reconnue | à valider | libre |
+| Autre commande | à valider | à valider |
+| Supprimer, créer un commit, commande sensible | à valider | à valider |
+
+Les outils de fichiers de l'agent ne sortent pas du dossier du projet, y compris par `..`, par un lien symbolique ou par
+une jonction.
+
+À savoir :
+
+- **Une commande autorisée n'est pas enfermée dans le projet.** Elle s'exécute avec vos droits Windows. Compiler ou
+  tester exécute aussi le code du projet : préférer « Tout valider » pour un projet dont vous n'êtes pas sûr.
+- **Les effets d'une commande ne s'annulent pas.** Seules les modifications faites par les outils de fichiers le peuvent.
+- **« Toujours autoriser »** vaut pour la commande exacte, jusqu'à la fermeture de l'application.
+
+## Outils externes (MCP) et REA
+
+Ferrite peut donner à l'agent les outils d'un serveur [MCP](https://modelcontextprotocol.io) local, lancé sur son entrée
+et sa sortie standard. **Paramètres › Outils externes** propose [REA](https://github.com/morluto/rea) (ingénierie
+inverse d'exécutables, d'applications Electron, Android, etc., licence MIT) :
+
+1. Cocher la ligne `rea` (commande `npx -y rea-agents@7.2.0 mcp`, Node.js 22 ou plus récent).
+2. **Tester** : le premier lancement télécharge le paquet npm.
+3. Demander par exemple : « Avec REA, analyse l'exécutable outil.exe : format, architecture, imports ».
+
+REA déclare plus de 250 outils : trop pour le contexte d'un modèle local. L'agent n'en voit que deux, `mcp_tools` pour
+chercher un outil et lire ses paramètres, et `mcp_call` pour l'appeler. Chaque appel demande votre accord, sauf ceux que
+le serveur déclare en lecture seule en mode « Modifications automatiques ». « Toujours autoriser » vaut pour un outil,
+jusqu'à la fermeture. Un serveur MCP n'est pas enfermé dans le projet : il s'exécute avec vos droits Windows. Ce qu'il
+renvoie est présenté au modèle comme des données, jamais comme des instructions.
+
+## Mises à jour
+
+Ferrite vérifie au démarrage, puis toutes les six heures, si une version plus récente est publiée sur GitHub. Si c'est le
+cas, un avis apparaît en bas de la barre latérale. **Installer** télécharge l'installateur, vérifie sa signature avec la
+clé publique intégrée à l'application, puis ferme Ferrite, installe la nouvelle version et la relance. Une vérification
+manuelle est possible dans **Paramètres › À propos**. Sans connexion, rien n'est signalé.
+
+## Raccourcis
+
+| Touches | Action |
+| --- | --- |
+| Ctrl+N | Nouvelle session |
+| Ctrl+P | Ouvrir un fichier par son nom |
+| Ctrl+Maj+F | Rechercher dans le projet |
+| Ctrl+S, Ctrl+Maj+S | Enregistrer, tout enregistrer |
+| Ctrl+W | Fermer l'onglet |
+| Ctrl+F, Ctrl+H | Rechercher, remplacer dans le fichier |
+| F12, Maj+F12 | Définition, références |
+| F2, Suppr | Renommer, supprimer dans l'explorateur |
+
+## Développer
+
+Prérequis : Rust (MSVC), Visual Studio Build Tools, Node 22 ou plus récent, WebView2.
+
+```powershell
+npm install
+npm run tauri dev
+```
+
+Vérifications :
+
+```powershell
+npm run typecheck; npm test; cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+Installateur, créé dans `src-tauri\target\release\bundle\nsis` :
+
+```powershell
+npm run tauri build
+```
+
+### Publier une version
+
+1. Augmenter la version dans `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` et `package.json`.
+2. Construire, signer et publier :
+
+   ```powershell
+   .\scripts\publier.ps1 -Notes "Ce qui change" -Publier
+   ```
+
+Le script lit la clé privée `%USERPROFILE%\.tauri\ferrite.key`. Elle ne doit jamais être publiée. Sans elle, les copies
+installées refusent toute mise à jour : la conserver en lieu sûr. La version GitHub reçoit l'installateur, sa signature
+et `latest.json`, que lisent les copies installées.
+
+Pour essayer une mise à jour sans publier : `-UrlBase http://127.0.0.1:8765 -Sortie <dossier>`, servir ce dossier, puis
+lancer une version debug avec `FERRITE_UPDATE_URL=http://127.0.0.1:8765/latest.json`. Une version release n'accepte que
+le HTTPS.
+
+Les sessions sont conservées dans `%APPDATA%\dev.ferrite.ide`. La variable `FERRITE_DATA_DIR` permet de choisir un autre
+dossier.
+
+Organisation du code : [docs/architecture.md](docs/architecture.md).

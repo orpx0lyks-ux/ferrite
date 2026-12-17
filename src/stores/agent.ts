@@ -1,0 +1,196 @@
+// Conversation et activité de l'agent pour la session ouverte.
+
+import { create } from "zustand";
+import { api } from "../services/ipc";
+import type {
+  AgentEvent, ApprovalRequest, Change, Decision, Message, Operation, SessionData,
+} from "../types";
+import { report, saveUiState, useApp } from "./app";
+import { useEditor } from "./editor";
+
+interface AgentStore {
+  sessionId: string | null;
+  loaded: boolean;
+  messages: Message[];
+  operations: Operation[];
+  changes: Change[];
+  approvals: ApprovalRequest[];
+  /** Sortie en direct des commandes en cours, par opération. */
+  outputs: Record<string, string>;
+  content: string;
+  reasoning: string;
+  activity: string;
+  running: boolean;
+  usage: { used: number; size: number } | null;
+  input: string;
+  /** Autres sessions où l'agent travaille ou attend une réponse. */
+  background: Record<string, "running" | "waiting">;
+
+  begin: (id: string | null) => void;
+  load: (d: SessionData) => void;
+  receive: (id: string, e: AgentEvent) => void;
+  setInput: (t: string) => void;
+  send: (text: string) => Promise<boolean>;
+  stop: () => Promise<void>;
+  decide: (r: ApprovalRequest, d: Decision) => Promise<void>;
+  review: (ids: string[], accept: boolean) => Promise<void>;
+}
+
+const empty = {
+  loaded: false, messages: [], operations: [], changes: [], approvals: [], outputs: {}, content: "", reasoning: "",
+  activity: "", running: false, usage: null, input: "",
+};
+
+/** Événements reçus pendant le chargement de la session. */
+let queued: AgentEvent[] = [];
+
+const upsert = <T extends { id: string | number }>(list: T[], item: T): T[] => {
+  const i = list.findIndex((x) => x.id === item.id);
+  return i < 0 ? [...list, item] : list.with(i, item);
+};
+
+export const useAgent = create<AgentStore>()((set, get) => ({
+  sessionId: null,
+  background: {},
+  ...empty,
+
+  begin: (sessionId) => {
+    queued = [];
+    set((s) => {
+      const background = { ...s.background };
+      // La session quittée continue de travailler en arrière-plan.
+      if (s.sessionId && s.running) background[s.sessionId] = s.approvals.length ? "waiting" : "running";
+      if (sessionId) delete background[sessionId];
+      return { ...empty, sessionId, background };
+    });
+  },
+
+  load: (d) => {
+    const { agent } = d;
+    set({
+      loaded: true,
+      messages: d.messages,
+      operations: d.operations,
+      changes: d.changes,
+      approvals: agent.approvals,
+      content: agent.content,
+      reasoning: agent.reasoning,
+      activity: agent.activity,
+      running: agent.running,
+      input: d.session.ui_state.input ?? "",
+    });
+    const missed = queued.filter((e) => e.type !== "delta");
+    queued = [];
+    missed.forEach((e) => get().receive(d.session.id, e));
+  },
+
+  receive: (id, e) => {
+    const s = get();
+    if (id !== s.sessionId) {
+      const state = e.type === "approval" ? "waiting" : e.type === "finished" ? null : "running";
+      // Seuls les événements marquants comptent : les fragments sont trop nombreux.
+      if (["approval", "approval_resolved", "finished", "message"].includes(e.type) && s.background[id] !== state) {
+        set(({ background: { [id]: _, ...rest } }) => ({ background: state ? { ...rest, [id]: state } : rest }));
+      }
+      if (e.type === "finished") void useApp.getState().refreshSessions();
+      return;
+    }
+    if (!s.loaded) {
+      queued.push(e);
+      return;
+    }
+    switch (e.type) {
+      case "message":
+        set({
+          messages: upsert(s.messages, e.message),
+          ...(e.message.role === "assistant" ? { content: "", reasoning: "" } : {}),
+          ...(e.message.role === "user" ? { running: true } : {}),
+        });
+        break;
+      case "delta":
+        set({ content: s.content + e.content, reasoning: s.reasoning + e.reasoning });
+        break;
+      case "activity":
+        set({ activity: e.label });
+        break;
+      case "operation": {
+        const { [e.operation.id]: _, ...outputs } = s.outputs;
+        const finished = e.operation.finished_at !== null;
+        set({ operations: upsert(s.operations, e.operation), ...(finished ? { outputs } : {}) });
+        break;
+      }
+      case "operation_output":
+        set({ outputs: { ...s.outputs, [e.id]: ((s.outputs[e.id] ?? "") + e.chunk).slice(-20000) } });
+        break;
+      case "approval":
+        set({ approvals: upsert(s.approvals, e.request) });
+        if (e.request.kind === "edit") useEditor.getState().openApproval(e.request);
+        break;
+      case "approval_resolved":
+        set({ approvals: s.approvals.filter((a) => a.id !== e.id) });
+        useEditor.getState().close(`approval:${e.id}`);
+        break;
+      case "change":
+        set({ changes: upsert(s.changes, e.change) });
+        useEditor.getState().refreshReview(e.change.path);
+        break;
+      case "usage":
+        set({ usage: { used: e.prompt_tokens + e.completion_tokens, size: e.context_size } });
+        break;
+      case "finished":
+        set({ running: false, activity: "", content: "", reasoning: "", approvals: [], outputs: {} });
+        void useApp.getState().refreshSessions();
+        break;
+    }
+  },
+
+  setInput: (input) => {
+    set({ input });
+    saveUiState();
+  },
+
+  send: async (text) => {
+    const { sessionId, running } = get();
+    if (!sessionId || running || !text.trim()) return false;
+    // Bloque un double envoi pendant l'éventuelle question ci-dessous.
+    if (useApp.getState().dialog) return false;
+    // L'agent lit les fichiers sur le disque : lui transmettre l'état visible dans l'éditeur.
+    if (!(await useEditor.getState().offerSaveAll())) return false;
+    if (get().sessionId !== sessionId || get().running) return false;
+    set({ running: true, activity: "Envoi…" });
+    try {
+      await api.send(sessionId, text);
+      get().setInput("");
+      void useApp.getState().refreshSessions();
+      return true;
+    } catch (e) {
+      set({ running: false, activity: "" });
+      report(e);
+      return false;
+    }
+  },
+
+  stop: async () => {
+    const { sessionId } = get();
+    if (!sessionId) return;
+    set({ activity: "Arrêt en cours…" });
+    await api.stop(sessionId).catch(report);
+  },
+
+  decide: async (r, d) => {
+    await api.decide(r.id, d).catch(report);
+  },
+
+  review: async (ids, accept) => {
+    const { sessionId, changes } = get();
+    if (!sessionId) return;
+    const paths = new Set(changes.filter((c) => ids.includes(c.id)).map((c) => c.path));
+    try {
+      const updated = await api.changeReview(sessionId, ids, accept);
+      if (get().sessionId === sessionId) set({ changes: updated });
+    } catch (e) {
+      report(e);
+    }
+    paths.forEach((p) => useEditor.getState().refreshReview(p));
+  },
+}));

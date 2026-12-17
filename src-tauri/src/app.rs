@@ -1,0 +1,85 @@
+//! Assemblage de l'application Tauri : état partagé, événements, commandes.
+
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use tauri::ipc::Invoke;
+use tauri::{AppHandle, Emitter, Manager, Wry};
+
+use crate::agent::{Agent, AgentEvent, EventSink};
+use crate::commands as c;
+use crate::filesystem::watcher::ProjectWatcher;
+use crate::sessions::Database;
+use crate::terminal::pty::TerminalManager;
+
+pub struct AppState {
+    pub db: Arc<Database>,
+    pub agent: Arc<Agent>,
+    pub terminals: TerminalManager,
+    pub watcher: Mutex<Option<ProjectWatcher>>,
+}
+
+#[derive(Clone, Serialize)]
+struct Envelope<'a> {
+    session_id: &'a str,
+    event: AgentEvent,
+}
+
+struct TauriSink(AppHandle);
+
+impl EventSink for TauriSink {
+    fn emit(&self, session_id: &str, event: AgentEvent) {
+        let _ = self.0.emit_to("main", "agent", Envelope { session_id, event });
+    }
+}
+
+pub fn run() {
+    let handler: Box<dyn Fn(Invoke<Wry>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
+        c::settings_get, c::settings_save, c::ai_models, c::mcp_test, c::update_check, c::update_install,
+        c::session_list, c::session_create, c::session_open, c::session_rename, c::session_delete,
+        c::session_save_ui, c::session_save_settings,
+        c::fs_list, c::fs_read, c::fs_save, c::fs_create, c::fs_rename, c::fs_delete, c::fs_search, c::fs_find,
+        c::code_format, c::code_definitions, c::code_references,
+        c::agent_send, c::agent_stop, c::agent_decide, c::change_diff, c::change_review,
+        c::terminal_create, c::terminal_write, c::terminal_resize, c::terminal_close,
+        c::browser_open, c::browser_action, c::browser_layout,
+        c::git_status, c::git_init, c::git_file_diff, c::git_log, c::git_show, c::git_stage, c::git_commit,
+        c::git_identity,
+    ]);
+    let result = tauri::Builder::default()
+        // Une seule instance : deux processus écriraient dans les mêmes sessions.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(w) = app.get_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(crate::updates::PendingUpdate::default())
+        .setup(|app| {
+            let dir = match std::env::var_os("FERRITE_DATA_DIR") {
+                Some(d) => d.into(),
+                None => app.path().app_data_dir()?,
+            };
+            let db = Arc::new(Database::open(&dir.join("ferrite.db"))?);
+            let agent = Agent::new(db.clone(), Arc::new(TauriSink(app.handle().clone())));
+            app.manage(AppState { db, agent, terminals: TerminalManager::default(), watcher: Mutex::new(None) });
+            Ok(())
+        })
+        .invoke_handler(move |invoke| {
+            // Les pages du navigateur intégré partagent la fenêtre : seule la webview de
+            // l'interface peut appeler les commandes Rust.
+            if invoke.message.webview_ref().label() != "main" {
+                invoke.resolver.reject("Accès refusé");
+                return true;
+            }
+            handler(invoke)
+        })
+        .run(tauri::generate_context!());
+    if let Err(e) = result {
+        eprintln!("Ferrite n'a pas pu démarrer : {e}");
+        std::process::exit(1);
+    }
+}
