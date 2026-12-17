@@ -1,0 +1,8 @@
+src/**
+webview/**
+test/**
+node_modules/**
+**/*.map
+tsconfig.json
+esbuild.mjs
+.vscode-test/**

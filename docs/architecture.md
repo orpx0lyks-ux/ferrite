@@ -18,7 +18,13 @@ src-tauri/src/               logique (Rust)
   sessions/                  SQLite
   mcp/                       client des serveurs d'outils externes (MCP sur stdio), dont REA
   updates.rs                 vérification et installation des mises à jour signées
+  bin/ferrite-agent.rs       agent sans fenêtre, piloté en JSON sur stdio par l'extension VS Code
+vscode/                      extension VS Code : processus de l'agent, vue de discussion (webview)
 ```
+
+L'extension et l'application partagent l'agent et ses réglages, pas leurs sessions : chaque dossier ouvert dans VS Code a
+sa base (`%APPDATA%\dev.ferrite.ide\vscode`), verrouillée tant que l'agent tourne. À l'ouverture, une base remet à
+« interrompu » ce qui était en cours : partagée entre deux processus, elle casserait les sessions de l'autre.
 
 ## Une demande à l'agent
 

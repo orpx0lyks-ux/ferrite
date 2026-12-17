@@ -4,8 +4,9 @@
 
 .DESCRIPTION
   1. Construit l'installateur NSIS et sa signature de mise à jour (.sig).
-  2. Écrit latest.json, que les copies installées lisent pour se mettre à jour.
-  3. Avec -Publier : crée la version GitHub vX.Y.Z et y joint ces fichiers (gh doit être connecté).
+  2. Construit l'extension VS Code (.vsix) avec ferrite-agent.exe.
+  3. Écrit latest.json, que les copies installées lisent pour se mettre à jour.
+  4. Avec -Publier : crée la version GitHub vX.Y.Z et y joint ces fichiers (gh doit être connecté).
 
   La clé privée reste sur cette machine (par défaut %USERPROFILE%\.tauri\ferrite.key) et n'est
   jamais envoyée. La perdre empêche de publier des mises à jour que les copies installées acceptent.
@@ -47,12 +48,29 @@ if (-not $SansConstruire) {
         Pop-Location
         Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
     }
+
+    # Extension VS Code : même version, avec l'agent sans fenêtre.
+    Push-Location (Join-Path $racine "vscode")
+    try {
+        cargo build --release --bin ferrite-agent --manifest-path (Join-Path $racine "src-tauri\Cargo.toml")
+        if ($LASTEXITCODE -ne 0) { throw "La construction de ferrite-agent a échoué" }
+        New-Item -ItemType Directory -Force bin | Out-Null
+        Copy-Item (Join-Path $racine "src-tauri\target\release\ferrite-agent.exe") bin\ -Force
+        npm pkg set "version=$version"
+        npm ci --no-fund --no-audit
+        Remove-Item *.vsix -ErrorAction SilentlyContinue
+        npm run package
+        if ($LASTEXITCODE -ne 0) { throw "L'empaquetage de l'extension VS Code a échoué" }
+    } finally {
+        Pop-Location
+    }
 }
 
 $dossier = Join-Path $racine "src-tauri\target\release\bundle\nsis"
 $setup = Join-Path $dossier "Ferrite_${version}_x64-setup.exe"
 $sig = "$setup.sig"
-foreach ($f in $setup, $sig) {
+$vsix = Join-Path $racine "vscode\ferrite-agent-win32-x64-$version.vsix"
+foreach ($f in $setup, $sig, $vsix) {
     if (-not (Test-Path $f)) { throw "Fichier attendu absent : $f" }
 }
 
@@ -81,9 +99,9 @@ if ($Publier) {
     $texte = if ($Notes) { $Notes } else { "Ferrite $version" }
     gh release view $tag --repo $Depot *> $null
     if ($LASTEXITCODE -eq 0) {
-        gh release upload $tag $setup $sig $json --repo $Depot --clobber
+        gh release upload $tag $setup $sig $json $vsix --repo $Depot --clobber
     } else {
-        gh release create $tag $setup $sig $json --repo $Depot --title $titre --notes $texte
+        gh release create $tag $setup $sig $json $vsix --repo $Depot --title $titre --notes $texte
     }
     if ($LASTEXITCODE -ne 0) { throw "La publication sur GitHub a échoué" }
     Write-Host "Publié : https://github.com/$Depot/releases/tag/$tag"

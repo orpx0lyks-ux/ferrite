@@ -6,3 +6,6 @@ src-tauri/gen/
 models/
 *.key
 .env
+vscode/bin/
+vscode/dist/
+*.vsix

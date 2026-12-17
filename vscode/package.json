@@ -1,0 +1,144 @@
+{
+  "name": "ferrite-agent",
+  "displayName": "Ferrite Agent",
+  "description": "L'agent local de Ferrite dans VS Code : modèle servi par llama.cpp, mêmes outils et mêmes autorisations.",
+  "version": "0.3.0",
+  "publisher": "orpx0lyks-ux",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/orpx0lyks-ux/ferrite"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "agent",
+    "llama.cpp",
+    "local",
+    "qwen",
+    "ferrite"
+  ],
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ferrite",
+          "title": "Ferrite",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "ferrite": [
+        {
+          "type": "webview",
+          "id": "ferrite.chat",
+          "name": "Agent"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "ferrite.newSession",
+        "title": "Nouvelle session",
+        "category": "Ferrite",
+        "icon": "$(add)"
+      },
+      {
+        "command": "ferrite.chooseSession",
+        "title": "Changer de session",
+        "category": "Ferrite",
+        "icon": "$(history)"
+      },
+      {
+        "command": "ferrite.stop",
+        "title": "Arrêter l'agent",
+        "category": "Ferrite",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "ferrite.askAboutSelection",
+        "title": "Demander à l'agent à propos de la sélection",
+        "category": "Ferrite"
+      },
+      {
+        "command": "ferrite.restart",
+        "title": "Redémarrer l'agent",
+        "category": "Ferrite"
+      },
+      {
+        "command": "ferrite.showLog",
+        "title": "Afficher le journal",
+        "category": "Ferrite"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "ferrite.newSession",
+          "when": "view == ferrite.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ferrite.chooseSession",
+          "when": "view == ferrite.chat",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "ferrite.askAboutSelection",
+          "when": "editorHasSelection",
+          "group": "ferrite@1"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "ferrite.askAboutSelection",
+        "key": "ctrl+shift+alt+i",
+        "when": "editorTextFocus"
+      }
+    ],
+    "configuration": {
+      "title": "Ferrite",
+      "properties": {
+        "ferrite.agentPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Chemin de ferrite-agent.exe. Vide : celui fourni avec l'extension."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "package": "node esbuild.mjs --production && vsce package --target win32-x64 --no-dependencies --skip-license"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^22.20.8",
+    "@types/vscode": "1.90",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "markdown-it": "^15.1.0",
+    "typescript": "^7.1.2"
+  }
+}

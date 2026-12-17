@@ -56,6 +56,17 @@ le serveur déclare en lecture seule en mode « Modifications automatiques ». �
 jusqu'à la fermeture. Un serveur MCP n'est pas enfermé dans le projet : il s'exécute avec vos droits Windows. Ce qu'il
 renvoie est présenté au modèle comme des données, jamais comme des instructions.
 
+## Extension VS Code
+
+L'agent de Ferrite existe aussi dans VS Code : même agent Rust, mêmes outils, mêmes autorisations, mêmes réglages.
+Installer `ferrite-agent-win32-x64-x.y.z.vsix` depuis la page [Releases](https://github.com/orpx0lyks-ux/ferrite/releases/latest) :
+
+```powershell
+code --install-extension ferrite-agent-win32-x64-0.3.0.vsix
+```
+
+Puis ouvrir un dossier et l'icône **Ferrite** de la barre d'activité. Détails : [vscode/README.md](vscode/README.md).
+
 ## Mises à jour
 
 Ferrite vérifie au démarrage, puis toutes les six heures, si une version plus récente est publiée sur GitHub. Si c'est le
@@ -84,6 +95,9 @@ Prérequis : Rust (MSVC), Visual Studio Build Tools, Node 22 ou plus récent, We
 npm install
 npm run tauri dev
 ```
+
+Extension VS Code (dans `vscode\`, après `cargo build --bin ferrite-agent` et copie de l'exécutable dans `vscode\bin`) :
+`npm install`, `npm run build`, puis F5 dans VS Code ou `npm run package` pour le `.vsix`.
 
 Vérifications :
 
