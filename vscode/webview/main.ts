@@ -265,6 +265,7 @@ function header(): HTMLElement {
           },
           h("option", { value: "ask", selected: mode === "ask" }, "Tout valider"),
           h("option", { value: "auto_edit", selected: mode === "auto_edit" }, "Modifications automatiques"),
+          h("option", { value: "auto", selected: mode === "auto" }, "Automatique (sauf risques)"),
         )
       : null,
   );

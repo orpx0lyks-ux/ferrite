@@ -1,6 +1,6 @@
 // Miroir des structures Rust sérialisées (voir src-tauri/src).
 
-export type PermissionMode = "ask" | "auto_edit";
+export type PermissionMode = "ask" | "auto_edit" | "auto";
 export type ToolMode = "auto" | "native" | "prompt";
 
 export interface AiSettings {

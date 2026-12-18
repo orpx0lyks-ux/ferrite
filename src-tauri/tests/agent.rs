@@ -527,3 +527,21 @@ async fn trusted_folders_skip_confirmation() {
     assert!(trusted.iter().any(|d| d.eq_ignore_ascii_case(&o)), "{trusted:?}");
     assert!(outside.path().join("a.dat").exists());
 }
+
+/// Mode « Automatique » : les commandes ordinaires passent seules, pas les dangereuses.
+#[tokio::test]
+async fn auto_mode_runs_ordinary_commands() {
+    let mut b = Bench::new("auto", vec![
+        call("run_command", json!({"command": "Get-ChildItem -File | Where-Object { $_.Length -ge 0 } | Select-Object Name"})),
+        call("run_command", json!({"command": "Get-ChildItem -File | Where-Object { $_.Length -ge 1 } | Select-Object Name"})),
+        call("run_command", json!({"command": "Remove-Item x.txt"})),
+        text("fini"),
+    ]).await;
+    let mut asked = vec![];
+    let (status, _) = b.turn("x", |_, d| {
+        asked.push(d.to_string());
+        Decision::Reject { reason: "non".into() }
+    }).await;
+    assert_eq!(status, "done");
+    assert_eq!(asked, vec!["Remove-Item x.txt".to_string()]);
+}

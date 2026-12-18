@@ -24,16 +24,19 @@ du serveur.
 
 ## Autorisations de l'agent
 
-| Action | Tout valider | Modifications automatiques |
-| --- | --- | --- |
-| Lire, chercher, analyser | libre | libre |
-| Créer ou modifier un fichier | à valider | appliqué, puis révisable |
-| Compiler ou tester avec une commande reconnue | à valider | libre |
-| Autre commande | à valider | à valider |
-| Supprimer, créer un commit, commande sensible | à valider | à valider |
+| Action | Tout valider | Modifications automatiques | Automatique |
+| --- | --- | --- | --- |
+| Lire, chercher, analyser | libre | libre | libre |
+| Créer ou modifier un fichier | à valider | appliqué, puis révisable | appliqué, puis révisable |
+| Compiler ou tester avec une commande reconnue | à valider | libre | libre |
+| Autre commande | à valider | à valider | libre |
+| Supprimer, créer un commit, commande sensible | à valider | à valider | à valider |
 
 Les outils de fichiers de l'agent ne sortent pas du dossier du projet, y compris par `..`, par un lien symbolique ou par
 une jonction.
+
+« Toujours autoriser » sur une commande ne vaut que pour ce texte exact, jusqu'à la fermeture de la session. Pour ne
+plus valider les commandes ordinaires, choisir le mode « Automatique ».
 
 À savoir :
 

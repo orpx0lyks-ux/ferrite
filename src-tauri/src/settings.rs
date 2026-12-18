@@ -12,6 +12,10 @@ pub enum PermissionMode {
     /// sans risque passent seules. Suppressions, commits et commandes sensibles
     /// restent toujours soumis à validation.
     AutoEdit,
+    /// Comme AutoEdit, et toute commande non dangereuse passe seule. Les commandes
+    /// dangereuses (suppression, réseau, système, hors du projet…) restent soumises
+    /// à validation, sauf dans les dossiers autorisés.
+    Auto,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

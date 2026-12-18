@@ -125,6 +125,7 @@ function Composer() {
         >
           <option value="ask">Tout valider</option>
           <option value="auto_edit">Modifications automatiques</option>
+          <option value="auto">Automatique (sauf risques)</option>
         </select>
         <button className="icon" title={preview ? "Modifier" : "Aperçu Markdown"} aria-pressed={preview} onClick={() => setPreview(!preview)}>
           {preview ? <Pencil size={14} /> : <Eye size={15} />}

@@ -402,6 +402,7 @@ impl ToolContext {
         let folders: Vec<String> =
             folders_to_trust(command).into_iter().filter(|f| !within(f, &root)).collect();
         let auto = match self.settings.permission_mode {
+            PermissionMode::Auto => risk != CommandRisk::Dangerous,
             PermissionMode::AutoEdit => risk == CommandRisk::Safe,
             PermissionMode::Ask => false,
         };
@@ -610,7 +611,11 @@ impl ToolContext {
             ));
         }
         let key = format!("{} › {}", cfg.name, spec.name);
-        let auto = self.settings.permission_mode == PermissionMode::AutoEdit && spec.read_only;
+        let auto = match self.settings.permission_mode {
+            PermissionMode::Auto => spec.read_only || !spec.destructive,
+            PermissionMode::AutoEdit => spec.read_only,
+            PermissionMode::Ask => false,
+        };
         if !auto && !self.agent.approvals.is_always(&self.session, &key) {
             let shown = serde_json::to_string_pretty(&args).unwrap_or_default();
             self.approve(Approval {

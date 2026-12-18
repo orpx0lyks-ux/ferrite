@@ -4,7 +4,7 @@ export interface AiSettings {
   base_url: string;
   model: string;
   context_size: number;
-  permission_mode: "ask" | "auto_edit";
+  permission_mode: "ask" | "auto_edit" | "auto";
   [k: string]: unknown;
 }
 
@@ -142,7 +142,7 @@ export type FromView =
   | { type: "openSession"; id: string }
   | { type: "newSession" }
   | { type: "chooseSession" }
-  | { type: "setMode"; mode: "ask" | "auto_edit" }
+  | { type: "setMode"; mode: "ask" | "auto_edit" | "auto" }
   | { type: "openFile"; path: string }
   | { type: "stopProcess"; name: string }
   | { type: "retry" };

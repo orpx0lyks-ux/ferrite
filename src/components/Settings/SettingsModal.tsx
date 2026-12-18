@@ -108,10 +108,11 @@ function AiForm(p: { value: Partial<AiSettings>; defaults?: AiSettings; onChange
       </label>
       <label>
         Autorisations de l'agent
-        {select("permission_mode", [["ask", "Tout valider"], ["auto_edit", "Modifications automatiques"]])}
+        {select("permission_mode", [["ask", "Tout valider"], ["auto_edit", "Modifications automatiques"], ["auto", "Automatique (sauf risques)"]])}
         <small>
           « Modifications automatiques » applique les écritures et lance seules les commandes de compilation et de test
-          reconnues. Suppressions, commits et commandes sensibles restent toujours soumis à validation.
+          reconnues. « Automatique » lance en plus toute commande ordinaire sans demander. Dans les deux cas, suppressions,
+          commits et commandes sensibles (réseau, système, hors du projet et des dossiers autorisés) restent soumis à validation.
         </small>
       </label>
       <label>
