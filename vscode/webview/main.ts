@@ -135,17 +135,31 @@ function approvalView(a: ApprovalRequest): HTMLElement {
   const decide = (decision: any) => send({ type: "decide", id: a.id, decision });
   const reject = h("button", { className: "secondary", onClick: () => decide({ decision: "reject", reason: "" }) }, "Refuser");
   const always =
-    (a.kind === "command" || a.kind === "external") && a.risk !== "dangerous"
+    a.kind === "external" && a.risk !== "dangerous"
       ? h(
           "button",
           {
             className: "secondary",
-            title: a.kind === "external" ? "Ne plus demander pour cet outil dans cette session" : "Ne plus demander pour cette commande exacte",
+            title: "Ne plus demander pour cet outil dans cette session",
             onClick: () => decide({ decision: "approve_always" }),
           },
           "Toujours autoriser",
         )
-      : null;
+      : a.kind === "command" && a.risk !== "dangerous"
+        ? h(
+            "button",
+            {
+              className: "secondary",
+              title:
+                "Passe cette session en mode « Automatique (sauf risques) » : les commandes ordinaires s'exécuteront sans confirmation. Suppressions, commits, réseau, système et emplacements hors du projet restent à valider.",
+              onClick: () => {
+                send({ type: "setMode", mode: "auto" });
+                decide({ decision: "approve" });
+              },
+            },
+            "Ne plus demander",
+          )
+        : null;
   const folder = a.folders?.length
     ? h(
         "button",

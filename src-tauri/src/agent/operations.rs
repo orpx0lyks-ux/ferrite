@@ -386,6 +386,10 @@ impl ToolContext {
     /// Règles communes à toute commande : classement, mode, « toujours autoriser », accord.
     async fn authorize_command(&mut self, command: &str, cwd: &Path, title: Option<String>) -> ToolResult<()> {
         let (mut risk, mut reason) = classify_command(command);
+        // Le mode peut changer pendant le tour (bouton « Ne plus demander » d'une carte).
+        if let Ok(s) = self.agent.db.session(&self.session).and_then(|s| self.agent.db.effective_ai_settings(&s)) {
+            self.settings.permission_mode = s.permission_mode;
+        }
         // Chemins absolus dans le projet : classés comme s'ils étaient relatifs.
         let root = vec![self.sandbox.root().to_string_lossy().to_string()];
         if let Some(r) = classify_in_trusted(command, &root) {

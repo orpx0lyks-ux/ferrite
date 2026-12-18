@@ -35,8 +35,7 @@ du serveur.
 Les outils de fichiers de l'agent ne sortent pas du dossier du projet, y compris par `..`, par un lien symbolique ou par
 une jonction.
 
-« Toujours autoriser » sur une commande ne vaut que pour ce texte exact, jusqu'à la fermeture de la session. Pour ne
-plus valider les commandes ordinaires, choisir le mode « Automatique ».
+Sur une carte de commande, « Ne plus demander » autorise la commande et passe la session en mode « Automatique ».
 
 À savoir :
 

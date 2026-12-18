@@ -545,3 +545,26 @@ async fn auto_mode_runs_ordinary_commands() {
     assert_eq!(status, "done");
     assert_eq!(asked, vec!["Remove-Item x.txt".to_string()]);
 }
+
+/// « Ne plus demander » : la session passe en mode Automatique pendant le tour.
+#[tokio::test]
+async fn switching_to_auto_mid_turn_stops_the_questions() {
+    let mut b = Bench::new("auto_edit", vec![
+        call("run_command", json!({"command": "Get-ChildItem -File | Where-Object { $_.Length -ge 0 } | Select-Object Name"})),
+        call("run_command", json!({"command": "Get-ChildItem -File | Where-Object { $_.Length -ge 1 } | Select-Object Name"})),
+        call("run_command", json!({"command": "Remove-Item a.txt"})),
+        text("fini"),
+    ]).await;
+    let (db, id) = (b.db.clone(), b.id.clone());
+    let mut asked = vec![];
+    let (status, _) = b.turn("x", |_, d| {
+        asked.push(d.to_string());
+        if d.starts_with("Remove") { return Decision::Reject { reason: "non".into() } }
+        db.save_session_settings(&id, &json!({"permission_mode": "auto"})).unwrap();
+        Decision::Approve
+    }).await;
+    assert_eq!(status, "done");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[1].starts_with("Remove-Item"));
+    assert!(b.dir.path().join("a.txt").exists());
+}
