@@ -97,7 +97,10 @@ Write-Host "Ferrite $version prêt : $Sortie"
 if ($Publier) {
     $titre = "Ferrite $version"
     $texte = if ($Notes) { $Notes } else { "Ferrite $version" }
-    gh release view $tag --repo $Depot *> $null
+    # Release absente : gh écrit sur stderr, ce que $ErrorActionPreference = 'Stop' prendrait pour une erreur.
+    $ErrorActionPreference = 'Continue'
+    gh release view $tag --repo $Depot 2>&1 | Out-Null
+    $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -eq 0) {
         gh release upload $tag $setup $sig $json $vsix --repo $Depot --clobber
     } else {
