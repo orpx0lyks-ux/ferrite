@@ -87,7 +87,18 @@ pub fn run() {
             }
             handler(invoke)
         })
-        .run(tauri::generate_context!());
+        .build(tauri::generate_context!())
+        .map(|app| {
+            app.run(|app, event| {
+                // Navigateurs de test et bureau virtuel de l'agent disparaissent avec Ferrite.
+                if let tauri::RunEvent::Exit = event {
+                    if let Some(st) = app.try_state::<AppState>() {
+                        st.agent.automation.shutdown_blocking();
+                    }
+                    crate::automation::desktop::release();
+                }
+            })
+        });
     if let Err(e) = result {
         eprintln!("Ferrite n'a pas pu démarrer : {e}");
         std::process::exit(1);

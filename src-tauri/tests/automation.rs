@@ -49,7 +49,7 @@ async fn serve() -> u16 {
 async fn drives_a_real_page() {
     let port = serve().await;
     let a = Automation::default();
-    let page = a.page("s", "browser", false).await.unwrap();
+    let page = a.page("s", "browser", false, false).await.unwrap();
     page.navigate(&format!("http://127.0.0.1:{port}/")).await.unwrap();
     let snap = page.snapshot().await.unwrap();
     assert!(snap.contains("Page : Essai"), "{snap}");
@@ -95,28 +95,69 @@ async fn background_processes_start_wait_and_stop() {
     let c = CancellationToken::new();
     let s = a
         .processes
-        .start("s", "srv", "Write-Output 'démarrage'; Start-Sleep 1; Write-Output 'prêt sur 1234'; Start-Sleep 60", dir.path(), false, "prêt", Duration::from_secs(20), &c)
+        .start("s", "srv", "Write-Output 'démarrage'; Start-Sleep 1; Write-Output 'prêt sur 1234'; Start-Sleep 60", dir.path(), (false, false), "prêt", Duration::from_secs(20), &c)
         .await
         .unwrap();
     assert!(matches!(s.ready, Readiness::Ready));
     assert!(a.processes.get("s", "srv").unwrap().running);
     assert!(a.processes.output("s", "srv", 10).unwrap().contains("démarrage"));
     // Même nom tant qu'il tourne : refusé.
-    assert!(a.processes.start("s", "srv", "echo x", dir.path(), false, "", Duration::from_secs(5), &c).await.is_err());
+    assert!(a.processes.start("s", "srv", "echo x", dir.path(), (false, false), "", Duration::from_secs(5), &c).await.is_err());
     let stopped = a.processes.stop("s", "srv").await.unwrap();
     assert!(!stopped.running);
     assert!(a.processes.get("s", "srv").is_none());
 
     // Un programme qui échoue tout de suite est signalé comme arrêté.
-    let e = a.processes.start("s", "bad", "Write-Output 'oups'; exit 4", dir.path(), false, "jamais", Duration::from_secs(20), &c).await.unwrap();
+    let e = a.processes.start("s", "bad", "Write-Output 'oups'; exit 4", dir.path(), (false, false), "jamais", Duration::from_secs(20), &c).await.unwrap();
     assert!(matches!(e.ready, Readiness::Exited));
     let info = a.processes.get("s", "bad").unwrap();
     assert_eq!((info.running, info.exit_code), (false, Some(4)));
 
     // Attente d'une adresse HTTP qui ne répond jamais : délai dépassé, processus laissé actif.
-    let t = a.processes.start("s", "lent", "Start-Sleep 60", dir.path(), true, "http://127.0.0.1:9/", Duration::from_secs(2), &c).await.unwrap();
+    let t = a.processes.start("s", "lent", "Start-Sleep 60", dir.path(), (true, false), "http://127.0.0.1:9/", Duration::from_secs(2), &c).await.unwrap();
     assert!(matches!(t.ready, Readiness::TimedOut));
     assert!(t.info.inspect_port.is_some());
     a.close_session("s").await;
     assert!(a.processes.list("s").is_empty());
 }
+
+/// Application Tauri réelle (Ferrite lui-même), lancée sur le bureau virtuel de l'agent puis
+/// pilotée. `FERRITE_TEST_TAURI_EXE` : chemin de ferrite.exe.
+#[tokio::test]
+#[ignore]
+async fn drives_a_real_tauri_app_on_the_agent_desktop() {
+    let exe = std::env::var("FERRITE_TEST_TAURI_EXE").expect("FERRITE_TEST_TAURI_EXE");
+    let a = Automation::default();
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().display();
+    let cmd = format!(
+        "$env:FERRITE_DATA_DIR='{d}\\data'; $env:WEBVIEW2_USER_DATA_FOLDER='{d}\\wv'; & '{exe}'"
+    );
+    let c = CancellationToken::new();
+    let s = a.processes.start("s", "app", &cmd, dir.path(), (true, true), "", Duration::from_secs(5), &c).await.unwrap();
+    assert!(s.info.running, "{:?}", a.processes.output("s", "app", 20));
+    let page = a.page("s", "app", true, true).await.unwrap();
+    page.wait_text("Ferrite", false, Duration::from_secs(30)).await.unwrap();
+    let snap = page.snapshot().await.unwrap();
+    println!("{snap}");
+    assert!(snap.contains("Ferrite"), "{snap}");
+    // La fenêtre est sur le bureau de l'agent, pas sur celui de l'utilisateur.
+    let hwnd = ferrite_test_window(s.info.pid);
+    println!("fenêtres sur le bureau affiché : {hwnd:?}");
+    assert_eq!(hwnd, 0, "aucune fenêtre de l'application ne doit rester sur le bureau affiché");
+    // Pilotable sur l'autre bureau : un clic ouvre les paramètres.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    page.click(&page.find_by_text("Paramètres").await.unwrap()).await.unwrap();
+    assert!(page.wait_text("Serveur du modèle", false, Duration::from_secs(10)).await.unwrap());
+    eprintln!("ÉTAPE clic réussi sur le bureau de l'agent");
+    a.close_session("s").await;
+    eprintln!("ÉTAPE session fermée");
+    ferrite_lib::automation::desktop::release();
+    eprintln!("ÉTAPE bureau supprimé");
+}
+
+/// Nombre de fenêtres visibles de l'arbre de `pid` sur le bureau affiché.
+fn ferrite_test_window(pid: u32) -> usize {
+    ferrite_lib::automation::desktop::outside_agent_desktop(pid)
+}
+

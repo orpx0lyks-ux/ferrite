@@ -8,6 +8,8 @@ import { Approval } from "./Approval";
 import { ChangesBar } from "./ChangesBar";
 import { ProcessesBar } from "./ProcessesBar";
 import { MessageView, Reasoning } from "./MessageView";
+import { PATH_DRAG, TAB_DRAG, insertAt, mention } from "../../services/pathDrag";
+import { useEditor } from "../../stores/editor";
 
 export function Chat() {
   const { messages, operations, content, reasoning, activity, running, approvals, loaded } = useAgent();
@@ -101,8 +103,50 @@ function Composer() {
     void send(input);
   };
   const percent = usage ? Math.min(100, Math.round((usage.used / usage.size) * 100)) : 0;
+  // Dépôt d'un fichier ou d'un dossier de l'explorateur, ou d'un onglet de l'éditeur.
+  const [over, setOver] = useState(false);
+  const accepts = (e: React.DragEvent) =>
+    app.available && (e.dataTransfer.types.includes(PATH_DRAG) || e.dataTransfer.types.includes(TAB_DRAG));
+  const dropped = (e: React.DragEvent): string | null => {
+    const raw = e.dataTransfer.getData(PATH_DRAG);
+    if (raw) {
+      const { path, isDir } = JSON.parse(raw) as { path: string; isDir: boolean };
+      return mention(path, isDir);
+    }
+    const tab = useEditor.getState().tabs.find((t) => t.id === e.dataTransfer.getData(TAB_DRAG));
+    return tab?.kind === "file" ? mention(tab.path, false) : null;
+  };
+  const onDrop = (e: React.DragEvent) => {
+    setOver(false);
+    if (!accepts(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const text = dropped(e);
+    if (!text) return;
+    setPreview(false);
+    const el = area.current;
+    const current = useAgent.getState().input;
+    const start = el && document.activeElement === el ? el.selectionStart : current.length;
+    const end = el && document.activeElement === el ? el.selectionEnd : current.length;
+    const next = insertAt(current, start, end, text);
+    setInput(next.value);
+    requestAnimationFrame(() => {
+      area.current?.focus();
+      area.current?.setSelectionRange(next.caret, next.caret);
+    });
+  };
   return (
-    <div className="composer">
+    <div
+      className={`composer ${over ? "drop-target" : ""}`}
+      onDragOver={(e) => {
+        if (!accepts(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        setOver(true);
+      }}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setOver(false)}
+      onDrop={onDrop}
+    >
       {preview ? (
         <div className="composer-preview"><Markdown text={input || "*Rien à afficher*"} /></div>
       ) : (

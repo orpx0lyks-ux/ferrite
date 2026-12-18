@@ -117,7 +117,7 @@ impl Processes {
         name: &str,
         command: &str,
         cwd: &Path,
-        inspect: bool,
+        (inspect, desktop): (bool, bool),
         wait_for: &str,
         timeout: Duration,
         cancel: &CancellationToken,
@@ -127,8 +127,12 @@ impl Processes {
         }
         self.remove(session, name);
         let port = if inspect { Some(free_port()?) } else { None };
+        // PowerShell n'attend pas un programme à fenêtre lancé directement (`& app.exe`) : attendre
+        // ses enfants, pour que le processus reste « en cours » tant que l'application est ouverte.
         let script = format!(
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;$ProgressPreference='SilentlyContinue';\n{command}"
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;$ProgressPreference='SilentlyContinue';\n{command}\n\
+             $__code = $LASTEXITCODE; Get-CimInstance Win32_Process -Filter \"ParentProcessId=$PID AND Name<>'conhost.exe'\" | \
+             ForEach-Object {{ Wait-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }}; exit $__code"
         );
         let mut cmd = hidden_command(powershell());
         cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script])
@@ -143,12 +147,20 @@ impl Processes {
         if let Some(p) = port {
             cmd.env("FERRITE_INSPECT_PORT", p.to_string()).env(
                 "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                format!("--remote-debugging-port={p} --remote-allow-origins=*"),
+                format!(
+                    "--remote-debugging-port={p} --remote-allow-origins=* {} --disable-features={}",
+                    super::desktop::CHROMIUM_FLAGS.join(" "),
+                    super::desktop::CHROMIUM_DISABLED_FEATURE
+                ),
             );
         }
         let mut child = cmd.spawn().map_err(|e| AppError::msg(format!("Lancement impossible : {e}")))?;
         let pid = child.id().unwrap_or(0);
         super::job::attach(pid);
+        // Ses fenêtres vont sur le bureau virtuel de l'agent dès leur ouverture.
+        if desktop {
+            super::desktop::follow(pid);
+        }
 
         let output = Arc::new(Mutex::new(String::new()));
         if let Some(o) = child.stdout.take() {
@@ -233,6 +245,8 @@ impl Processes {
         let p = self.remove(session, name)?;
         if lock(&p.state).0 {
             kill_tree(p.info.pid).await;
+            // Ce qu'un lanceur déjà arrêté a laissé derrière lui.
+            super::job::kill_family(p.info.pid);
             for _ in 0..30 {
                 if !lock(&p.state).0 {
                     break;
@@ -241,6 +255,11 @@ impl Processes {
             }
         }
         Some(Self::snapshot(&p))
+    }
+
+    /// Processus de toutes les sessions encore en cours (fermeture de l'application).
+    pub fn running_pids(&self) -> Vec<u32> {
+        lock(&self.by_session).values().flatten().filter(|p| lock(&p.state).0).map(|p| p.info.pid).collect()
     }
 
     pub async fn stop_all(&self, session: &str) {

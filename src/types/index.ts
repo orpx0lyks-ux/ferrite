@@ -17,6 +17,7 @@ export interface AiSettings {
   command_timeout_s: number;
   instructions: string;
   test_browser_visible: boolean;
+  agent_desktop: boolean;
 }
 
 export interface McpServer {

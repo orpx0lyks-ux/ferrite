@@ -682,7 +682,7 @@ impl ToolContext {
                     .agent
                     .automation
                     .processes
-                    .start(&self.session, &name, &command, &cwd, inspect, &s("wait_for"), wait, &self.cancel)
+                    .start(&self.session, &name, &command, &cwd, (inspect, self.settings.agent_desktop), &s("wait_for"), wait, &self.cancel)
                     .await?;
                 self.agent.automation.forget(&self.session, &name).await;
                 self.emit_processes();
@@ -860,13 +860,13 @@ impl ToolContext {
     /// Page de la cible ; une connexion perdue (application relancée) est refaite une fois.
     async fn page_handle(&self, target: &str) -> ToolResult<std::sync::Arc<crate::automation::page::Page>> {
         let auto = &self.agent.automation;
-        let visible = self.settings.test_browser_visible;
-        let page = auto.page(&self.session, target, visible).await?;
+        let (visible, desktop) = (self.settings.test_browser_visible, self.settings.agent_desktop);
+        let page = auto.page(&self.session, target, visible, desktop).await?;
         if page.cdp.eval("1").await.is_ok() {
             return Ok(page);
         }
         auto.forget(&self.session, target).await;
-        Ok(auto.page(&self.session, target, visible).await?)
+        Ok(auto.page(&self.session, target, visible, desktop).await?)
     }
 }
 

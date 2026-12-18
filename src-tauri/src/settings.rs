@@ -44,6 +44,8 @@ pub struct AiSettings {
     pub instructions: String,
     /// Fenêtre du navigateur de test visible (sinon, sans fenêtre).
     pub test_browser_visible: bool,
+    /// Fenêtres ouvertes par l'agent envoyées sur son propre bureau virtuel.
+    pub agent_desktop: bool,
 }
 
 impl Default for AiSettings {
@@ -64,6 +66,7 @@ impl Default for AiSettings {
             command_timeout_s: 300,
             instructions: String::new(),
             test_browser_visible: true,
+            agent_desktop: true,
         }
     }
 }

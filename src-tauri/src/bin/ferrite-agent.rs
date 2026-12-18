@@ -267,4 +267,5 @@ async fn main() {
     for id in running {
         server.agent.stop_and_wait(&id).await;
     }
+    ferrite_lib::automation::desktop::release();
 }

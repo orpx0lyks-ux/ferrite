@@ -51,6 +51,10 @@ Sur une carte de commande, « Ne plus demander » autorise la commande et passe 
   (`page`) : la page lui arrive en texte avec des repères `[e12]`, il clique, écrit et attend un texte. Lancer un
   programme suit les règles des commandes ; ouvrir un site hors de la machine demande votre accord. Tout ce qu'il lance
   s'arrête avec Ferrite, et une barre sous la conversation permet de l'arrêter avant.
+- **Bureau virtuel de l'agent.** Les fenêtres que l'agent ouvre (navigateur de test, application lancée) vont sur un
+  bureau virtuel « Ferrite — agent » : vous gardez le vôtre et suivez son travail avec Win+Tab. Le bureau disparaît
+  à la fermeture de Ferrite. Désactivable dans **Paramètres › Modèle et agent**. Windows 11 24H2 ou plus récent ;
+  sinon, les fenêtres restent sur le bureau courant.
 
 ## Outils externes (MCP) et REA
 
@@ -98,6 +102,9 @@ manuelle est possible dans **Paramètres › À propos**. Sans connexion, rien n
 | Ctrl+F, Ctrl+H | Rechercher, remplacer dans le fichier |
 | F12, Maj+F12 | Définition, références |
 | F2, Suppr | Renommer, supprimer dans l'explorateur |
+
+Glisser un fichier ou un dossier de l'explorateur, ou un onglet de l'éditeur, dans la zone de saisie du chat y insère
+son chemin (`src/main.rs`, `src/components/`), que l'agent lit ensuite.
 
 ## Développer
 

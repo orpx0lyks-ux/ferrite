@@ -141,6 +141,10 @@ function AiForm(p: { value: Partial<AiSettings>; defaults?: AiSettings; onChange
           <input type="checkbox" checked={value.test_browser_visible} onChange={(e) => onChange({ test_browser_visible: e.target.checked })} />
           Afficher la fenêtre du navigateur de test
         </label>
+        <label className="check" title="Le navigateur de test et les applications que l'agent lance s'ouvrent sur le bureau virtuel « Ferrite — agent ». Win+Tab pour le voir.">
+          <input type="checkbox" checked={value.agent_desktop} onChange={(e) => onChange({ agent_desktop: e.target.checked })} />
+          Ouvrir les fenêtres de l'agent sur son propre bureau virtuel (Win+Tab)
+        </label>
         </>
       )}
       <label>

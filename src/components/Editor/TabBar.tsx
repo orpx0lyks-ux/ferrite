@@ -1,9 +1,10 @@
 import { FileDiff, FileText, X } from "lucide-react";
+import { TAB_DRAG } from "../../services/pathDrag";
 import { useEffect, useRef, useState } from "react";
 import { baseName } from "../../services/paths";
 import { type Tab, useEditor } from "../../stores/editor";
 
-const DRAG = "application/x-ferrite-tab";
+const DRAG = TAB_DRAG;
 
 export const tabTitle = (t: Tab) => (t.kind === "file" ? baseName(t.path) : t.title);
 

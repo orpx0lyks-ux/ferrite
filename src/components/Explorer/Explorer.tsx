@@ -4,6 +4,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../services/ipc";
 import { dirName, isWithin, join, rebase } from "../../services/paths";
+import { startPathDrag } from "../../services/pathDrag";
 import { report, saveUiState, useApp } from "../../stores/app";
 import { useEditor } from "../../stores/editor";
 import type { Entry } from "../../types";
@@ -202,7 +203,8 @@ export function Explorer() {
               <div
                 className={`tree-row ${r.path === selected ? "selected" : ""} ${r.path === active ? "active" : ""}`}
                 role="treeitem" aria-expanded={r.is_dir ? isOpen : undefined} style={{ paddingLeft: 8 + r.depth * 14 }}
-                title={r.path} onClick={() => activate(r)}
+                title={`${r.path}\nGlisser dans le chat pour y citer ce ${r.is_dir ? "dossier" : "fichier"}`}
+                onClick={() => activate(r)} draggable onDragStart={(e) => startPathDrag(e, r.path, r.is_dir)}
                 ref={(el) => void (r.path === selected && el?.scrollIntoView({ block: "nearest" }))}
                 onContextMenu={(e) => {
                   e.preventDefault();

@@ -7,6 +7,7 @@
 //! Tout ce qui est lancé ici est rattaché à un job Windows ([`job`]) et s'arrête avec Ferrite.
 
 pub mod cdp;
+pub mod desktop;
 pub(crate) mod job;
 pub mod page;
 pub mod processes;
@@ -19,7 +20,7 @@ use std::time::Duration;
 pub use processes::{ProcessInfo, Processes};
 
 use crate::error::{AppError, Result};
-use crate::terminal::process::{hidden_command, kill_tree};
+use crate::terminal::process::hidden_command;
 use page::Page;
 
 /// Cible des actions de page : le navigateur de test, ou une application lancée avec `inspect`.
@@ -76,13 +77,13 @@ pub fn origin(url: &str) -> String {
 
 impl Automation {
     /// Lance le navigateur de test de la session s'il ne tourne pas encore.
-    async fn browser_port(&self, session: &str, visible: bool) -> Result<u16> {
+    async fn browser_port(&self, session: &str, visible: bool, desktop: bool) -> Result<u16> {
         let mut browsers = self.browsers.lock().await;
         if let Some(b) = browsers.get(session) {
             if cdp::targets(b.port).await.is_ok() {
                 return Ok(b.port);
             }
-            kill_tree(b.pid).await;
+            job::kill_family(b.pid);
             let _ = std::fs::remove_dir_all(&b.profile);
             browsers.remove(session);
         }
@@ -96,13 +97,17 @@ impl Automation {
             "--no-default-browser-check".into(),
             "--disable-sync".into(),
             "--disable-extensions".into(),
-            "--disable-features=msEdgeFirstRunExperience,msImplicitSignin,EdgeCollections,msUndersideButton".into(),
+            format!(
+                "--disable-features=msEdgeFirstRunExperience,msImplicitSignin,EdgeCollections,msUndersideButton,{}",
+                desktop::CHROMIUM_DISABLED_FEATURE
+            ),
             "--window-size=1280,900".into(),
             "--new-window".into(),
         ];
         if !visible {
             args.push("--headless=new".into());
         }
+        args.extend(desktop::CHROMIUM_FLAGS.iter().map(|f| f.to_string()));
         args.push("about:blank".into());
         let child = hidden_command(&exe)
             .args(&args)
@@ -113,6 +118,9 @@ impl Automation {
             .map_err(|e| AppError::msg(format!("Lancement du navigateur impossible : {e}")))?;
         let pid = child.id().unwrap_or(0);
         job::attach(pid);
+        if visible && desktop {
+            desktop::follow(pid);
+        }
         for _ in 0..60 {
             if cdp::targets(port).await.is_ok_and(|t| !t.is_empty()) {
                 browsers.insert(session.into(), Browser { pid, port, profile });
@@ -120,14 +128,14 @@ impl Automation {
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        kill_tree(pid).await;
+        job::kill_family(pid);
         Err(AppError::msg("Le navigateur de test n'a pas démarré"))
     }
 
     /// Port DevTools d'une cible : navigateur de test ou application lancée avec `inspect`.
-    async fn port_of(&self, session: &str, target: &str, visible: bool) -> Result<u16> {
+    async fn port_of(&self, session: &str, target: &str, visible: bool, desktop: bool) -> Result<u16> {
         if target.is_empty() || target == BROWSER {
-            return self.browser_port(session, visible).await;
+            return self.browser_port(session, visible, desktop).await;
         }
         let p = self.processes.get(session, target).ok_or_else(|| {
             AppError::msg(format!("Aucun processus « {target} ». Cibles : « browser » ou un nom donné à process start"))
@@ -141,13 +149,14 @@ impl Automation {
     }
 
     /// Page de la cible, connectée au besoin. Pour une application, attend que sa fenêtre existe.
-    pub async fn page(&self, session: &str, target: &str, visible: bool) -> Result<Arc<Page>> {
+    /// `desktop` : fenêtre du navigateur de test envoyée sur le bureau virtuel de l'agent.
+    pub async fn page(&self, session: &str, target: &str, visible: bool, desktop: bool) -> Result<Arc<Page>> {
         let target = if target.trim().is_empty() { BROWSER } else { target.trim() };
         let key = (session.to_string(), target.to_string());
         if let Some(p) = self.pages.lock().await.get(&key).filter(|p| p.cdp.is_alive()) {
             return Ok(p.clone());
         }
-        let port = self.port_of(session, target, visible).await?;
+        let port = self.port_of(session, target, visible, desktop).await?;
         let mut found = None;
         // Une application peut mettre du temps à ouvrir sa fenêtre (compilation, démarrage).
         for _ in 0..if target == BROWSER { 1 } else { 120 } {
@@ -176,18 +185,32 @@ impl Automation {
         self.processes.stop_all(session).await;
         self.pages.lock().await.retain(|(s, _), _| s != session);
         if let Some(b) = self.browsers.lock().await.remove(session) {
-            kill_tree(b.pid).await;
+            job::kill_family(b.pid);
             tokio::time::sleep(Duration::from_millis(300)).await;
             let _ = std::fs::remove_dir_all(&b.profile);
         }
         self.allowed_origins.lock().unwrap_or_else(|e| e.into_inner()).remove(session);
     }
 
+    /// À la fermeture de l'application : arrête tout ce que l'agent a lancé, descendants compris.
+    /// Le job Windows ne suffit pas : Edge se relance au démarrage, et les programmes lancés par
+    /// le PowerShell 7 du Microsoft Store sortent du job.
+    pub fn shutdown_blocking(&self) {
+        for pid in self.processes.running_pids() {
+            job::kill_family(pid);
+        }
+        let browsers = std::mem::take(&mut *self.browsers.blocking_lock());
+        for b in browsers.into_values() {
+            job::kill_family(b.pid);
+            let _ = std::fs::remove_dir_all(&b.profile);
+        }
+    }
+
     pub async fn close_browser(&self, session: &str) -> bool {
         self.pages.lock().await.remove(&(session.to_string(), BROWSER.to_string()));
         match self.browsers.lock().await.remove(session) {
             Some(b) => {
-                kill_tree(b.pid).await;
+                job::kill_family(b.pid);
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 let _ = std::fs::remove_dir_all(&b.profile);
                 true
@@ -209,5 +232,20 @@ mod tests {
         for u in ["https://example.com", "http://192.168.1.2", "file:///C:/x.html", "http://localhost.evil.com", "javascript:alert(1)"] {
             assert!(!is_local(u), "{u}");
         }
+    }
+
+    /// Essai réel : le navigateur de test visible s'ouvre sur le bureau de l'agent.
+    #[tokio::test]
+    #[ignore]
+    async fn test_browser_opens_on_the_agent_desktop() {
+        let a = Automation::default();
+        let page = a.page("s", BROWSER, true, true).await.unwrap();
+        page.navigate("data:text/html,<h1>Essai</h1>").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let pid = a.browsers.lock().await.get("s").unwrap().pid;
+        let outside = desktop::outside_agent_desktop(pid);
+        a.close_session("s").await;
+        desktop::release();
+        assert_eq!(outside, 0, "pid {pid}");
     }
 }
