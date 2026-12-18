@@ -50,7 +50,8 @@ Sur une carte de commande, « Ne plus demander » autorise la commande et passe 
 - **Tester une application.** L'agent peut lancer un programme en arrière-plan (`process`) et piloter son interface
   (`page`) : la page lui arrive en texte avec des repères `[e12]`, il clique, écrit et attend un texte. Lancer un
   programme suit les règles des commandes ; ouvrir un site hors de la machine demande votre accord. Tout ce qu'il lance
-  s'arrête avec Ferrite, et une barre sous la conversation permet de l'arrêter avant.
+  s'arrête avec Ferrite, même si celui-ci plante (un petit processus « gardien » y veille), et une barre sous la
+  conversation permet de l'arrêter avant.
 - **Bureau virtuel de l'agent.** Les fenêtres que l'agent ouvre (navigateur de test, application lancée) vont sur un
   bureau virtuel « Ferrite — agent » : vous gardez le vôtre et suivez son travail avec Win+Tab. Le bureau disparaît
   à la fermeture de Ferrite. Désactivable dans **Paramètres › Modèle et agent**. Windows 11 24H2 ou plus récent ;

@@ -161,3 +161,26 @@ fn ferrite_test_window(pid: u32) -> usize {
     ferrite_lib::automation::desktop::outside_agent_desktop(pid)
 }
 
+
+/// Essai manuel d'arrêt brutal : application Tauri lancée par le shell de l'agent et navigateur
+/// de test visible, puis `abort`. Le contrôle (plus rien ne tourne) se fait de l'extérieur.
+/// `FERRITE_GUARDIAN_EXE` : ferrite-agent.exe ; `FERRITE_TEST_TAURI_EXE` : une application Tauri.
+#[tokio::test]
+#[ignore]
+async fn crash_scenario() {
+    ferrite_lib::automation::job::enable_guardian();
+    let exe = std::env::var("FERRITE_TEST_TAURI_EXE").expect("FERRITE_TEST_TAURI_EXE");
+    let a = Automation::default();
+    let dir = std::env::temp_dir().join("ferrite-crash-test");
+    let d = dir.display();
+    let cmd = format!("$env:FERRITE_DATA_DIR='{d}\\data'; $env:WEBVIEW2_USER_DATA_FOLDER='{d}\\wv'; & '{exe}'");
+    let c = CancellationToken::new();
+    a.processes.start("s", "app", &cmd, &std::env::temp_dir(), (true, false), "", Duration::from_secs(3), &c).await.unwrap();
+    let page = a.page("s", "app", true, false).await.unwrap();
+    page.wait_text("Ferrite", false, Duration::from_secs(30)).await.unwrap();
+    let browser = a.page("s", "browser", true, false).await.unwrap();
+    browser.navigate("data:text/html,<h1>Essai</h1>").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    eprintln!("PRÊT");
+    std::process::abort();
+}

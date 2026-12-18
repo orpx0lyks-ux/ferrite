@@ -207,6 +207,8 @@ fn lock_file(path: &Path) -> std::io::Result<std::fs::File> {
 
 #[tokio::main]
 async fn main() {
+    ferrite_lib::automation::job::guardian_main_if_requested();
+    ferrite_lib::automation::job::enable_guardian();
     let mut args = std::env::args().skip(1);
     let mut workspace = None;
     while let Some(a) = args.next() {

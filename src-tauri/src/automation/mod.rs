@@ -4,11 +4,12 @@
 //! - [`cdp`], [`page`] : pilotage d'une page par le protocole DevTools.
 //! - Navigateur de test : Microsoft Edge, avec un profil vierge et temporaire.
 //!
-//! Tout ce qui est lancé ici est rattaché à un job Windows ([`job`]) et s'arrête avec Ferrite.
+//! Tout ce qui est lancé ici est confié à [`job`] (job Windows et gardien) et s'arrête avec Ferrite,
+//! même si Ferrite plante.
 
 pub mod cdp;
 pub mod desktop;
-pub(crate) mod job;
+pub mod job;
 pub mod page;
 pub mod processes;
 
@@ -193,8 +194,7 @@ impl Automation {
     }
 
     /// À la fermeture de l'application : arrête tout ce que l'agent a lancé, descendants compris.
-    /// Le job Windows ne suffit pas : Edge se relance au démarrage, et les programmes lancés par
-    /// le PowerShell 7 du Microsoft Store sortent du job.
+    /// Sans attendre le gardien ([`job`]), qui le ferait aussi juste après.
     pub fn shutdown_blocking(&self) {
         for pid in self.processes.running_pids() {
             job::kill_family(pid);
