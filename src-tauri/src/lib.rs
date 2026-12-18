@@ -10,6 +10,8 @@
 //! - [`security`] : confinement des chemins et classement des commandes
 
 pub mod agent;
+pub mod automation;
+pub mod model_server;
 pub mod ai;
 mod app;
 pub mod browser;

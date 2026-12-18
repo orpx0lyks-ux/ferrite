@@ -8,13 +8,15 @@ servi sur votre machine par llama.cpp. Aucune API cloud n'est nécessaire.
 1. Installer Ferrite avec `Ferrite_x.y.z_x64-setup.exe`, depuis la page
    [Releases](https://github.com/orpx0lyks-ux/ferrite/releases/latest).
 2. Placer `Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf` (environ 18,6 Go) dans `models\`.
-3. Démarrer le serveur :
+3. Lancer Ferrite. Si rien ne répond à l'adresse du modèle, Ferrite démarre lui-même llama-server (celui du PATH, sinon
+   celui d'Ollama) avec le modèle, sans fenêtre, et l'arrête en se fermant. Le fichier du modèle et llama-server.exe se
+   règlent dans **Paramètres › Serveur du modèle**. Pour le lancer à la main à la place :
 
    ```powershell
    .\scripts\demarrer-modele.ps1
    ```
 
-4. Lancer Ferrite, créer une session et choisir le dossier du projet.
+4. Créer une session et choisir le dossier du projet.
 
 Tout serveur compatible OpenAI convient. L'adresse, le modèle, la température et la taille du contexte se règlent dans
 **Paramètres**, pour toute l'application ou pour une seule session. La taille du contexte doit être la même que celle
@@ -39,6 +41,14 @@ une jonction.
   tester exécute aussi le code du projet : préférer « Tout valider » pour un projet dont vous n'êtes pas sûr.
 - **Les effets d'une commande ne s'annulent pas.** Seules les modifications faites par les outils de fichiers le peuvent.
 - **« Toujours autoriser »** vaut pour la commande exacte, jusqu'à la fermeture de l'application.
+- **Dossiers autorisés.** Une commande qui vise un emplacement hors du projet est classée sensible. Pour un dossier
+  listé dans **Paramètres › Dossiers autorisés**, elle s'exécute sans confirmation, sauf si elle supprime, accède au
+  réseau ou touche au système. Le bouton « Toujours autoriser ce dossier » d'une demande l'ajoute à la liste. Jamais un
+  disque entier, ni Windows, Program Files ou le dossier Utilisateurs.
+- **Tester une application.** L'agent peut lancer un programme en arrière-plan (`process`) et piloter son interface
+  (`page`) : la page lui arrive en texte avec des repères `[e12]`, il clique, écrit et attend un texte. Lancer un
+  programme suit les règles des commandes ; ouvrir un site hors de la machine demande votre accord. Tout ce qu'il lance
+  s'arrête avec Ferrite, et une barre sous la conversation permet de l'arrêter avant.
 
 ## Outils externes (MCP) et REA
 

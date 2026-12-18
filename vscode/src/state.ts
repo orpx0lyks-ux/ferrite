@@ -40,6 +40,8 @@ export function applyEvent(d: SessionData, e: AgentEvent): SessionData {
       return { ...d, changes: upsert(d.changes, e.change) };
     case "usage":
       return d;
+    case "processes":
+      return { ...d, processes: e.list };
     case "finished":
       return {
         ...d,

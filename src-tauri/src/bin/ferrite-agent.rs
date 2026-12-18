@@ -80,7 +80,13 @@ struct Server {
 
 impl Server {
     fn sync_settings(&self) -> Result<()> {
-        if let Some(s) = ferrite_settings(&self.data).filter(|s| s.validate().is_ok()) {
+        if let Some(mut s) = ferrite_settings(&self.data).filter(|s| s.validate().is_ok()) {
+            // Dossiers autorisés depuis VS Code : gardés en plus de ceux de Ferrite.
+            for d in self.db.settings()?.trusted_dirs {
+                if !s.trusted_dirs.iter().any(|x| x.eq_ignore_ascii_case(&d)) {
+                    s.trusted_dirs.push(d);
+                }
+            }
             self.db.save_settings(&s)?;
         }
         Ok(())
@@ -122,6 +128,7 @@ impl Server {
                     "operations": self.db.operations(&id)?,
                     "changes": self.db.changes(&id)?,
                     "agent": self.agent.snapshot(&id),
+                    "processes": self.agent.automation.processes.list(&id),
                 })
             }
             "session_rename" => {
@@ -148,6 +155,13 @@ impl Server {
                 self.sync_settings()?;
                 self.agent.send(&id, &s("text"))?;
                 Value::Null
+            }
+            "processes" => json!(self.agent.automation.processes.list(&s("session"))),
+            "process_stop" => {
+                let (id, name) = (s("session"), s("name"));
+                self.agent.automation.processes.stop(&id, &name).await;
+                self.agent.automation.forget(&id, &name).await;
+                json!(self.agent.automation.processes.list(&id))
             }
             "stop" => {
                 self.agent.stop(&s("session"));

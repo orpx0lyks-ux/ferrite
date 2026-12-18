@@ -1,6 +1,6 @@
 [package]
 name = "ferrite"
-version = "0.3.0"
+version = "0.4.0"
 description = "IDE agentique local pour Windows"
 edition = "2024"
 rust-version = "1.94"
@@ -44,9 +44,10 @@ tree-sitter-python = "0.25"
 tree-sitter-javascript = "0.25"
 tree-sitter-typescript = "0.23"
 tauri-plugin-updater = "2"
+tokio-tungstenite = "0.28"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Threading", "Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Threading", "Win32_System_Console", "Win32_System_JobObjects", "Win32_Security"] }
 
 [dev-dependencies]
 tempfile = "3"

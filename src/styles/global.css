@@ -117,6 +117,11 @@ textarea { resize: none; }
 .session-actions { display: none; }
 .session:hover .session-actions, .session:focus-within .session-actions { display: flex; }
 .session:hover .dot { display: none; }
+.processes { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 14px; border-top: 1px solid var(--line); }
+.process { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 8px; border-radius: 6px; background: var(--bg-raised); border: 1px solid var(--line); font-size: 12px; }
+.process .state { color: var(--text-2); }
+.process.on svg:first-child { color: #7fb77e; }
+.process.off { opacity: 0.7; }
 .update-notice { display: flex; align-items: center; gap: 8px; margin: 0 10px 8px; padding: 8px 10px; border-radius: 8px; background: #3a2a1e; border: 1px solid #6b4a33; color: var(--text); text-align: left; font-size: 12.5px; }
 .update-notice b { color: var(--accent); font-weight: 600; }
 .update-notice:hover:not(:disabled) { background: #46321f; }

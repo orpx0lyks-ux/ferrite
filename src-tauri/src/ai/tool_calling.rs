@@ -133,6 +133,41 @@ const TOOLS: &[Spec] = &[
         ],
     ),
     (
+        "process",
+        "Programmes en arrière-plan : serveur de développement, application à tester. action = start (lance \
+         `command` sous le nom `name`), output (dernières lignes de sortie), stop, list. Ils restent actifs \
+         entre deux demandes. Pour piloter ensuite la fenêtre d'une application Tauri ou Electron avec l'outil \
+         page, lancer avec inspect=true (Electron : ajouter --remote-debugging-port=$env:FERRITE_INSPECT_PORT).",
+        &[
+            ("action", "string", "start, output, stop ou list", true),
+            ("name", "string", "Nom court du processus, par exemple « web » ou « app »", false),
+            ("command", "string", "Commande PowerShell (start), par exemple « npm run dev »", false),
+            ("dir", "string", "Dossier relatif où lancer la commande (défaut : racine)", false),
+            ("wait_for", "string", "start : attendre ce texte dans la sortie, ou cette adresse http qui répond", false),
+            ("inspect", "boolean", "start : rendre la fenêtre de l'application pilotable par l'outil page", false),
+            ("lines", "integer", "output : nombre de lignes (défaut 60)", false),
+        ],
+    ),
+    (
+        "page",
+        "Teste une interface comme un utilisateur, dans le navigateur de test ou la fenêtre d'une application \
+         lancée avec inspect. action = open (aller à `url`), snapshot (lire la page : texte et éléments \
+         numérotés [e12], erreurs de console), click (`ref` ou `text`), type (écrire `text` dans le champ `ref`, \
+         `submit` pour Entrée), key (`key` : Enter, Tab, Escape, ArrowDown, Ctrl+S…), wait (attendre que `text` \
+         apparaisse, ou disparaisse avec `gone`), close. Chaque action rend la page à jour.",
+        &[
+            ("action", "string", "open, snapshot, click, type, key, wait ou close", true),
+            ("target", "string", "« browser » (défaut) ou le nom d'un processus lancé avec inspect", false),
+            ("url", "string", "open : adresse, par exemple http://localhost:5173", false),
+            ("ref", "string", "Repère d'un élément lu par snapshot, par exemple e12", false),
+            ("text", "string", "type : texte à écrire ; click : texte de l'élément ; wait : texte attendu", false),
+            ("key", "string", "key : touche ou combinaison", false),
+            ("submit", "boolean", "type : appuyer sur Entrée après la saisie", false),
+            ("gone", "boolean", "wait : attendre la disparition du texte", false),
+            ("timeout_s", "integer", "wait : délai en secondes (défaut 10)", false),
+        ],
+    ),
+    (
         "mcp_tools",
         "Cherche parmi les outils des serveurs MCP externes (par exemple REA, ingénierie inverse). Donne leur \
          description et leurs paramètres. À utiliser avant mcp_call.",
@@ -471,7 +506,7 @@ mod tests {
         validate(raw("git_status", "")).1.unwrap();
         let (c, _) = validate(raw("git_commit", r#"{"message":"m","paths":"a, b"}"#));
         assert_eq!(c.arguments["paths"], json!(["a", "b"]));
-        assert_eq!(definitions().as_array().unwrap().len(), 25);
-        assert_eq!(definitions_for(false).as_array().unwrap().len(), 23);
+        assert_eq!(definitions().as_array().unwrap().len(), 27);
+        assert_eq!(definitions_for(false).as_array().unwrap().len(), 25);
     }
 }

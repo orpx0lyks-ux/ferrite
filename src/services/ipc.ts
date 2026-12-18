@@ -3,13 +3,15 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AppError, AppSettings, Bounds, Change, Commit, Decision, Entry, FsChange, GitStatus, SearchMatch, SearchOptions,
-  Session, SessionData, Shell, TextFile,
-} from "../types";
+  Session, SessionData, Shell, TextFile, ProcessInfo, ModelServerInfo } from "../types";
 
 export const api = {
   settingsGet: () => invoke<AppSettings>("settings_get"),
   settingsSave: (settings: AppSettings) => invoke<void>("settings_save", { settings }),
   models: (baseUrl: string) => invoke<string[]>("ai_models", { baseUrl }),
+  modelServerStatus: () => invoke<ModelServerInfo>("model_server_status"),
+  modelServerStart: () => invoke<ModelServerInfo>("model_server_start"),
+  modelServerStop: () => invoke<ModelServerInfo>("model_server_stop"),
   mcpTest: (command: string) => invoke<{ server: string; tools: string[] }>("mcp_test", { command }),
 
   sessionList: (query: string) => invoke<Session[]>("session_list", { query }),
@@ -41,6 +43,8 @@ export const api = {
   send: (session: string, text: string) => invoke<void>("agent_send", { session, text }),
   stop: (session: string) => invoke<void>("agent_stop", { session }),
   decide: (id: string, decision: Decision) => invoke<void>("agent_decide", { id, decision }),
+  processes: (session: string) => invoke<ProcessInfo[]>("agent_processes", { session }),
+  processStop: (session: string, name: string) => invoke<ProcessInfo[]>("agent_process_stop", { session, name }),
   changeDiff: (session: string, path: string) =>
     invoke<{ before: string; after: string }>("change_diff", { session, path }),
   changeReview: (session: string, ids: string[], accept: boolean) =>

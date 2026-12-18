@@ -146,8 +146,19 @@ function approvalView(a: ApprovalRequest): HTMLElement {
           "Toujours autoriser",
         )
       : null;
+  const folder = a.folders?.length
+    ? h(
+        "button",
+        {
+          className: "secondary",
+          title: `Les commandes qui visent ${a.folders.join(", ")} s'exécuteront sans confirmation, sauf suppression, réseau ou système`,
+          onClick: () => decide({ decision: "approve_always" }),
+        },
+        a.folders.length > 1 ? "Toujours autoriser ces dossiers" : "Toujours autoriser ce dossier",
+      )
+    : null;
   const ok = h("button", { onClick: () => decide({ decision: "approve" }) }, a.kind === "edit" ? "Accepter" : "Autoriser");
-  const all = [reject, always, ok].filter(Boolean) as HTMLButtonElement[];
+  const all = [reject, folder, always, ok].filter(Boolean) as HTMLButtonElement[];
   all.forEach((b) => (b.disabled = true));
   setTimeout(() => all.forEach((b) => (b.disabled = false)), 500);
   if (a.kind === "edit") buttons.append(h("button", { className: "secondary", onClick: () => send({ type: "showApprovalDiff", id: a.id }) }, "Voir le diff"));
@@ -206,6 +217,23 @@ function changesBar(d: SessionData): HTMLElement | null {
         { className: "change" },
         h("button", { className: "link", title: "Voir les modifications", onClick: () => send({ type: "showChangeDiff", path: p.path }) }, p.path),
         h("span", { className: "kind" }, { create: "créé", modify: "modifié", delete: "supprimé", rename: "renommé" }[p.kind] ?? p.kind),
+      ),
+    ),
+  );
+}
+
+function processesBar(d: SessionData): HTMLElement | null {
+  if (!d.processes?.length) return null;
+  return h(
+    "div",
+    { className: "processes" },
+    ...d.processes.map((p) =>
+      h(
+        "span",
+        { className: `process ${p.running ? "on" : "off"}`, title: `${p.command}\nPID ${p.pid}` },
+        h("b", {}, p.name),
+        h("span", { className: "state" }, p.running ? (p.inspect_port ? "en cours, pilotable" : "en cours") : `arrêté (${p.exit_code ?? "?"})`),
+        h("button", { className: "secondary small", title: p.running ? `Arrêter ${p.name}` : "Retirer", onClick: () => send({ type: "stopProcess", name: p.name }) }, p.running ? "Arrêter" : "Retirer"),
       ),
     ),
   );
@@ -301,7 +329,7 @@ function render() {
   app.replaceChildren(
     header(),
     scroller,
-    ...(d ? [changesBar(d)].filter(Boolean) as HTMLElement[] : []),
+    ...(d ? [processesBar(d), changesBar(d)].filter(Boolean) as HTMLElement[] : []),
     h("div", { className: "composer" }, input, h("div", { className: "composer-foot" }, usage ?? h("span"), button)),
   );
   follow = atBottom || running;

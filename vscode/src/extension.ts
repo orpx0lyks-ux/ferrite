@@ -4,7 +4,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { AgentProcess } from "./agent";
 import { applyEvent } from "./state";
-import type { AgentEvent, Change, FromView, Hello, Session, SessionData, ToView, ViewState } from "./types";
+import type { AgentEvent, Change, FromView, Hello, ProcessInfo, Session, SessionData, ToView, ViewState } from "./types";
 
 const SCHEME = "ferrite-diff";
 
@@ -68,7 +68,30 @@ class Controller implements vscode.WebviewViewProvider, vscode.Disposable {
     void this.view?.webview.postMessage(m);
   }
 
+  /** Un programme peut s'arrêter seul : la liste est relue tant qu'il en tourne. */
+  private poll: NodeJS.Timeout | null = null;
+  private watchProcesses(): void {
+    const running = this.state.data?.processes?.some((p) => p.running) ?? false;
+    if (running && !this.poll) {
+      this.poll = setInterval(() => {
+        const d = this.state.data;
+        if (!d || !this.agent) return;
+        void this.agent.call<ProcessInfo[]>("processes", { session: d.session.id }).then((processes) => {
+          const cur = this.state.data;
+          if (cur?.session.id !== d.session.id) return;
+          if (JSON.stringify(processes) === JSON.stringify(cur.processes)) return;
+          this.state = { ...this.state, data: { ...cur, processes } };
+          this.push();
+        });
+      }, 3000);
+    } else if (!running && this.poll) {
+      clearInterval(this.poll);
+      this.poll = null;
+    }
+  }
+
   private push(): void {
+    this.watchProcesses();
     this.post({ type: "state", state: this.state });
     const d = this.state.data;
     const waiting = d?.agent.approvals.length ?? 0;
@@ -301,6 +324,14 @@ class Controller implements vscode.WebviewViewProvider, vscode.Disposable {
         const changes = await this.agent.call<Change[]>("review", { session: d.session.id, ids: m.ids, accept: m.accept });
         const cur = this.state.data;
         if (cur) this.state = { ...this.state, data: { ...cur, changes } };
+        this.push();
+        return;
+      }
+      case "stopProcess": {
+        if (!d || !this.agent) return;
+        const processes = await this.agent.call<ProcessInfo[]>("process_stop", { session: d.session.id, name: m.name });
+        const cur = this.state.data;
+        if (cur) this.state = { ...this.state, data: { ...cur, processes } };
         this.push();
         return;
       }

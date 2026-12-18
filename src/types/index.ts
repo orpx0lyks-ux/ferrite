@@ -16,6 +16,7 @@ export interface AiSettings {
   max_steps: number;
   command_timeout_s: number;
   instructions: string;
+  test_browser_visible: boolean;
 }
 
 export interface McpServer {
@@ -32,7 +33,18 @@ export interface AppSettings {
   format_on_save: boolean;
   font_size: number;
   default_shell: Shell;
+  trusted_dirs: string[];
+  model_autostart: boolean;
+  model_file: string;
+  model_server: string;
 }
+
+/** Serveur du modèle démarré par Ferrite. */
+export type ModelServerInfo = { log: string } & (
+  | { state: "off" | "external" }
+  | { state: "starting" | "ready"; model: string }
+  | { state: "failed"; message: string }
+);
 
 export type Shell = "powershell" | "cmd";
 
@@ -117,6 +129,7 @@ export interface ApprovalRequest {
   path: string | null;
   before: string | null;
   after: string | null;
+  folders?: string[];
 }
 
 export type Decision = { decision: "approve" | "approve_always" } | { decision: "reject"; reason: string };
@@ -129,12 +142,24 @@ export interface Snapshot {
   approvals: ApprovalRequest[];
 }
 
+/** Programme lancé en arrière-plan par l'agent. */
+export interface ProcessInfo {
+  name: string;
+  command: string;
+  pid: number;
+  running: boolean;
+  exit_code: number | null;
+  inspect_port: number | null;
+  started_at: number;
+}
+
 export interface SessionData {
   session: Session;
   messages: Message[];
   operations: Operation[];
   changes: Change[];
   agent: Snapshot;
+  processes: ProcessInfo[];
   available: boolean;
 }
 
@@ -148,6 +173,7 @@ export type AgentEvent =
   | { type: "approval_resolved"; id: string }
   | { type: "change"; change: Change }
   | { type: "usage"; prompt_tokens: number; completion_tokens: number; context_size: number }
+  | { type: "processes"; list: ProcessInfo[] }
   | { type: "finished"; status: Session["status"] };
 
 export interface FsChange {

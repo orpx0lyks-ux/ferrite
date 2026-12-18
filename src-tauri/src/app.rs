@@ -17,6 +17,7 @@ pub struct AppState {
     pub agent: Arc<Agent>,
     pub terminals: TerminalManager,
     pub watcher: Mutex<Option<ProjectWatcher>>,
+    pub model: Arc<crate::model_server::ModelServer>,
 }
 
 #[derive(Clone, Serialize)]
@@ -40,20 +41,24 @@ pub fn run() {
         c::session_save_ui, c::session_save_settings,
         c::fs_list, c::fs_read, c::fs_save, c::fs_create, c::fs_rename, c::fs_delete, c::fs_search, c::fs_find,
         c::code_format, c::code_definitions, c::code_references,
-        c::agent_send, c::agent_stop, c::agent_decide, c::change_diff, c::change_review,
+        c::agent_send, c::agent_stop, c::agent_decide, c::agent_processes, c::agent_process_stop, c::model_server_status, c::model_server_start, c::model_server_stop, c::change_diff, c::change_review,
         c::terminal_create, c::terminal_write, c::terminal_resize, c::terminal_close,
         c::browser_open, c::browser_action, c::browser_layout,
         c::git_status, c::git_init, c::git_file_diff, c::git_log, c::git_show, c::git_stage, c::git_commit,
         c::git_identity,
     ]);
-    let result = tauri::Builder::default()
-        // Une seule instance : deux processus écriraient dans les mêmes sessions.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+    let mut builder = tauri::Builder::default();
+    // Une seule instance : deux processus écriraient dans les mêmes sessions. Avec un dossier de
+    // données à part (FERRITE_DATA_DIR), aucun conflit : une copie d'essai peut tourner à côté.
+    if std::env::var_os("FERRITE_DATA_DIR").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(w) = app.get_window("main") {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
-        }))
+        }));
+    }
+    let result = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -65,7 +70,12 @@ pub fn run() {
             };
             let db = Arc::new(Database::open(&dir.join("ferrite.db"))?);
             let agent = Agent::new(db.clone(), Arc::new(TauriSink(app.handle().clone())));
-            app.manage(AppState { db, agent, terminals: TerminalManager::default(), watcher: Mutex::new(None) });
+            let model = Arc::new(crate::model_server::ModelServer::new(&dir));
+            if let Ok(settings) = db.settings() {
+                let model = model.clone();
+                tauri::async_runtime::spawn(async move { model.ensure(&settings, false).await });
+            }
+            app.manage(AppState { db, agent, terminals: TerminalManager::default(), watcher: Mutex::new(None), model });
             Ok(())
         })
         .invoke_handler(move |invoke| {

@@ -4,10 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorOf } from "../../services/ipc";
 import { useApp } from "../../stores/app";
 import { useUpdates } from "../../stores/updates";
-import type { AiSettings, AppSettings, McpServer } from "../../types";
+import type { AiSettings, AppSettings, McpServer, ModelServerInfo } from "../../types";
 import { Modal } from "../common/Modal";
 
-type Page = "ai" | "session" | "editor" | "mcp" | "about";
+type Page = "ai" | "model" | "session" | "editor" | "trusted" | "mcp" | "about";
 type Numeric = { [K in keyof AiSettings]: AiSettings[K] extends number ? K : never }[keyof AiSettings];
 
 const NUMBERS: [Numeric, string, number, string][] = [
@@ -34,8 +34,10 @@ export function SettingsModal() {
     <Modal title="Paramètres" onClose={close} width={640}>
       <div className="settings-tabs" role="tablist">
         <button role="tab" aria-selected={page === "ai"} onClick={() => setPage("ai")}>Modèle et agent</button>
+        <button role="tab" aria-selected={page === "model"} onClick={() => setPage("model")}>Serveur du modèle</button>
         {session && <button role="tab" aria-selected={page === "session"} onClick={() => setPage("session")}>Cette session</button>}
         <button role="tab" aria-selected={page === "editor"} onClick={() => setPage("editor")}>Éditeur et terminal</button>
+        <button role="tab" aria-selected={page === "trusted"} onClick={() => setPage("trusted")}>Dossiers autorisés</button>
         <button role="tab" aria-selected={page === "mcp"} onClick={() => setPage("mcp")}>Outils externes</button>
         <button role="tab" aria-selected={page === "about"} onClick={() => setPage("about")}>À propos</button>
       </div>
@@ -51,6 +53,8 @@ export function SettingsModal() {
           </>
         )}
         {page === "editor" && <EditorForm app={app} setApp={setApp} />}
+        {page === "model" && <ModelForm app={app} setApp={setApp} />}
+        {page === "trusted" && <TrustedForm dirs={app.trusted_dirs} onChange={(trusted_dirs) => setApp({ ...app, trusted_dirs })} />}
         {page === "mcp" && <McpForm servers={app.mcp_servers} onChange={(mcp_servers) => setApp({ ...app, mcp_servers })} />}
         {page === "about" && <About />}
       </div>
@@ -127,10 +131,16 @@ function AiForm(p: { value: Partial<AiSettings>; defaults?: AiSettings; onChange
         ))}
       </div>
       {!defaults && (
+        <>
         <label className="check">
           <input type="checkbox" checked={value.streaming} onChange={(e) => onChange({ streaming: e.target.checked })} />
           Afficher les réponses au fil de leur rédaction
         </label>
+        <label className="check">
+          <input type="checkbox" checked={value.test_browser_visible} onChange={(e) => onChange({ test_browser_visible: e.target.checked })} />
+          Afficher la fenêtre du navigateur de test
+        </label>
+        </>
       )}
       <label>
         Instructions permanentes
@@ -172,6 +182,114 @@ function EditorForm({ app, setApp }: { app: AppSettings; setApp: (a: AppSettings
           <option value="cmd">CMD</option>
         </select>
       </label>
+    </div>
+  );
+}
+
+function describe(s: ModelServerInfo | null): { ok: boolean; text: string } {
+  if (!s) return { ok: true, text: "" };
+  switch (s.state) {
+    case "off": return { ok: true, text: "Non démarré par Ferrite." };
+    case "external": return { ok: true, text: "Un serveur répondait déjà à cette adresse : Ferrite le laisse tel quel." };
+    case "starting": return { ok: true, text: `Chargement de ${s.model}…` };
+    case "ready": return { ok: true, text: `Prêt : ${s.model}. Il s'arrêtera avec Ferrite.` };
+    case "failed": return { ok: false, text: s.message };
+  }
+}
+
+/** llama-server lancé avec Ferrite, sur l'adresse locale du modèle. */
+function ModelForm({ app, setApp }: { app: AppSettings; setApp: (a: AppSettings) => void }) {
+  const [status, setStatus] = useState<ModelServerInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const read = () => void api.modelServerStatus().then(setStatus);
+    read();
+    const t = setInterval(read, 1500);
+    return () => clearInterval(t);
+  }, []);
+  const run = async (f: () => Promise<ModelServerInfo>) => {
+    setBusy(true);
+    try {
+      setStatus(await f());
+    } catch (e) {
+      useApp.getState().toast(errorOf(e).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const start = async () => {
+    // Le démarrage lit les réglages enregistrés : enregistrer d'abord ceux de ce formulaire.
+    if (!(await useApp.getState().saveSettings(app))) return;
+    await run(api.modelServerStart);
+  };
+  const d = describe(status);
+  return (
+    <div className="form">
+      <p className="hint">
+        Au lancement, si l'adresse du modèle est locale ({app.ai.base_url}) et que rien n'y répond, Ferrite démarre
+        llama-server avec le modèle, sans fenêtre. Il s'arrête avec Ferrite, ce qui libère la mémoire vidéo.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={app.model_autostart} onChange={(e) => setApp({ ...app, model_autostart: e.target.checked })} />
+        Démarrer le serveur du modèle avec Ferrite
+      </label>
+      <label>
+        Fichier du modèle (.gguf)
+        <input
+          value={app.model_file} placeholder="Vide : recherche dans ~/models, LM Studio, Hugging Face…"
+          onChange={(e) => setApp({ ...app, model_file: e.target.value })}
+        />
+      </label>
+      <label>
+        llama-server.exe
+        <input
+          value={app.model_server} placeholder="Vide : llama-server du PATH, puis celui d'Ollama"
+          onChange={(e) => setApp({ ...app, model_server: e.target.value })}
+        />
+      </label>
+      <span className="row">
+        <button type="button" className="btn" disabled={busy || status?.state === "starting" || status?.state === "ready"} onClick={() => void start()}>
+          Démarrer maintenant
+        </button>
+        <button type="button" className="btn" disabled={busy || (status?.state !== "starting" && status?.state !== "ready")} onClick={() => void run(api.modelServerStop)}>
+          Arrêter
+        </button>
+      </span>
+      {d.text && <small className={d.ok ? "ok-text" : "error-text"} style={{ whiteSpace: "pre-wrap" }}>{d.text}</small>}
+      {status && <small>Journal : {status.log}</small>}
+    </div>
+  );
+}
+
+/** Dossiers hors du projet où les commandes de l'agent s'exécutent sans confirmation. */
+function TrustedForm({ dirs, onChange }: { dirs: string[]; onChange: (d: string[]) => void }) {
+  const [draft, setDraft] = useState("");
+  const add = () => {
+    const d = draft.trim().replace(/[\\/]+$/, "");
+    if (d && !dirs.some((x) => x.toLowerCase() === d.toLowerCase())) onChange([...dirs, d]);
+    setDraft("");
+  };
+  return (
+    <div className="form">
+      <p className="hint">
+        Une commande de l'agent qui vise un emplacement hors du projet demande normalement votre accord. Pour les
+        dossiers listés ici, elle s'exécute directement. Les suppressions, accès réseau et commandes système restent
+        toujours soumis à confirmation. Le bouton « Toujours autoriser ce dossier » d'une demande ajoute aussi un dossier.
+      </p>
+      {dirs.map((d, i) => (
+        <div key={d} className="mcp-row">
+          <input value={d} readOnly aria-label="Dossier" />
+          <button type="button" className="icon" title="Retirer" onClick={() => onChange(dirs.filter((_, j) => j !== i))}><Trash2 size={14} /></button>
+        </div>
+      ))}
+      {!dirs.length && <small>Aucun dossier.</small>}
+      <div className="mcp-row">
+        <input
+          value={draft} placeholder="D:\Projets\Données" aria-label="Nouveau dossier"
+          onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())}
+        />
+        <button type="button" className="btn" disabled={!draft.trim()} onClick={add}><Plus size={14} /> Ajouter</button>
+      </div>
     </div>
   );
 }

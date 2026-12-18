@@ -89,6 +89,7 @@ pub struct SessionData {
     operations: Vec<Operation>,
     changes: Vec<Change>,
     agent: Snapshot,
+    processes: Vec<crate::automation::ProcessInfo>,
     /// Le dossier de travail est-il toujours accessible ?
     available: bool,
 }
@@ -115,6 +116,7 @@ pub fn session_open(st: St, id: String, on_change: Channel<FsChange>) -> Result<
         operations: st.db.operations(&id)?,
         changes: st.db.changes(&id)?,
         agent: st.agent.snapshot(&id),
+        processes: st.agent.automation.processes.list(&id),
         available: sandbox.is_some(),
         session,
     })
@@ -226,6 +228,50 @@ pub fn agent_stop(st: St, session: String) {
 #[tauri::command(async)]
 pub fn agent_decide(st: St, id: String, decision: Decision) -> Result<()> {
     if st.agent.resolve(&id, decision) { Ok(()) } else { Err(AppError::msg("Cette demande n'est plus en attente")) }
+}
+
+#[derive(Serialize)]
+pub struct ModelServerInfo {
+    #[serde(flatten)]
+    state: crate::model_server::ServerState,
+    log: String,
+}
+
+fn model_info(st: &AppState) -> ModelServerInfo {
+    ModelServerInfo { state: st.model.state(), log: st.model.log_path().to_string_lossy().to_string() }
+}
+
+#[tauri::command]
+pub fn model_server_status(st: St) -> ModelServerInfo {
+    model_info(&st)
+}
+
+/// Démarre le serveur du modèle maintenant et attend qu'il réponde.
+#[tauri::command]
+pub async fn model_server_start(st: St<'_>) -> Result<ModelServerInfo> {
+    let settings = st.db.settings()?;
+    let model = st.model.clone();
+    model.ensure(&settings, true).await;
+    Ok(model_info(&st))
+}
+
+#[tauri::command]
+pub fn model_server_stop(st: St) -> ModelServerInfo {
+    st.model.stop();
+    model_info(&st)
+}
+
+#[tauri::command(async)]
+pub fn agent_processes(st: St, session: String) -> Vec<crate::automation::ProcessInfo> {
+    st.agent.automation.processes.list(&session)
+}
+
+/// Arrête un programme lancé par l'agent et rend la liste à jour.
+#[tauri::command]
+pub async fn agent_process_stop(st: St<'_>, session: String, name: String) -> Result<Vec<crate::automation::ProcessInfo>> {
+    st.agent.automation.processes.stop(&session, &name).await;
+    st.agent.automation.forget(&session, &name).await;
+    Ok(st.agent.automation.processes.list(&session))
 }
 
 #[tauri::command(async)]

@@ -3,8 +3,7 @@
 import { create } from "zustand";
 import { api } from "../services/ipc";
 import type {
-  AgentEvent, ApprovalRequest, Change, Decision, Message, Operation, SessionData,
-} from "../types";
+  AgentEvent, ApprovalRequest, Change, Decision, Message, Operation, SessionData, ProcessInfo } from "../types";
 import { report, saveUiState, useApp } from "./app";
 import { useEditor } from "./editor";
 
@@ -22,6 +21,8 @@ interface AgentStore {
   activity: string;
   running: boolean;
   usage: { used: number; size: number } | null;
+  /** Programmes lancés par l'agent dans cette session. */
+  processes: ProcessInfo[];
   input: string;
   /** Autres sessions où l'agent travaille ou attend une réponse. */
   background: Record<string, "running" | "waiting">;
@@ -38,7 +39,7 @@ interface AgentStore {
 
 const empty = {
   loaded: false, messages: [], operations: [], changes: [], approvals: [], outputs: {}, content: "", reasoning: "",
-  activity: "", running: false, usage: null, input: "",
+  activity: "", running: false, usage: null, processes: [] as ProcessInfo[], input: "",
 };
 
 /** Événements reçus pendant le chargement de la session. */
@@ -72,6 +73,7 @@ export const useAgent = create<AgentStore>()((set, get) => ({
       messages: d.messages,
       operations: d.operations,
       changes: d.changes,
+      processes: d.processes ?? [],
       approvals: agent.approvals,
       content: agent.content,
       reasoning: agent.reasoning,
@@ -134,6 +136,9 @@ export const useAgent = create<AgentStore>()((set, get) => ({
         set({ changes: upsert(s.changes, e.change) });
         useEditor.getState().refreshReview(e.change.path);
         break;
+      case "processes":
+        set({ processes: e.list });
+        break;
       case "usage":
         set({ usage: { used: e.prompt_tokens + e.completion_tokens, size: e.context_size } });
         break;
@@ -179,6 +184,11 @@ export const useAgent = create<AgentStore>()((set, get) => ({
 
   decide: async (r, d) => {
     await api.decide(r.id, d).catch(report);
+    // « Toujours autoriser ce dossier » enregistre le dossier côté Rust : relire les réglages
+    // pour qu'un enregistrement ultérieur des paramètres ne l'efface pas.
+    if (d.decision === "approve_always" && r.folders?.length) {
+      setTimeout(() => void api.settingsGet().then((settings) => useApp.setState({ settings })), 800);
+    }
   },
 
   review: async (ids, accept) => {

@@ -32,6 +32,14 @@ export function Approval({ request: r }: { request: ApprovalRequest }) {
       <input placeholder="Motif du refus ou consigne pour l'agent (facultatif)" value={reason} onChange={(e) => setReason(e.target.value)} />
       <div className="approval-actions">
         <button className="btn small" disabled={busy} onClick={() => answer({ decision: "reject", reason })}><X size={13} /> Refuser</button>
+        {r.kind === "command" && !!r.folders?.length && (
+          <button
+            className="btn small" disabled={busy} onClick={() => answer({ decision: "approve_always" })}
+            title={`Les commandes qui visent ${r.folders.join(", ")} s'exécuteront sans confirmation, sauf suppression, réseau ou système. Modifiable dans Paramètres › Dossiers autorisés.`}
+          >
+            {r.folders.length > 1 ? "Toujours autoriser ces dossiers" : "Toujours autoriser ce dossier"}
+          </button>
+        )}
         {(r.kind === "command" || r.kind === "external") && !dangerous && (
           <button
             className="btn small" disabled={busy} onClick={() => answer({ decision: "approve_always" })}

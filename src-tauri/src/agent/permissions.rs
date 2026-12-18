@@ -34,6 +34,9 @@ pub struct ApprovalRequest {
     pub path: Option<String>,
     pub before: Option<String>,
     pub after: Option<String>,
+    /// Commande hors du projet : dossiers qu'« Autoriser ce dossier » ajouterait aux dossiers de confiance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

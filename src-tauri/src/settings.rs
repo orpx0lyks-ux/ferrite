@@ -38,6 +38,8 @@ pub struct AiSettings {
     pub max_steps: u32,
     pub command_timeout_s: u64,
     pub instructions: String,
+    /// Fenêtre du navigateur de test visible (sinon, sans fenêtre).
+    pub test_browser_visible: bool,
 }
 
 impl Default for AiSettings {
@@ -57,6 +59,7 @@ impl Default for AiSettings {
             max_steps: 60,
             command_timeout_s: 300,
             instructions: String::new(),
+            test_browser_visible: true,
         }
     }
 }
@@ -87,6 +90,14 @@ pub struct AppSettings {
     pub format_on_save: bool,
     pub font_size: u32,
     pub default_shell: String,
+    /// Dossiers hors du projet que les commandes de l'agent peuvent viser sans confirmation.
+    pub trusted_dirs: Vec<String>,
+    /// Démarrer le serveur du modèle (llama-server) avec Ferrite s'il ne tourne pas.
+    pub model_autostart: bool,
+    /// Fichier .gguf du modèle ; vide : recherche dans les dossiers habituels.
+    pub model_file: String,
+    /// llama-server.exe ; vide : PATH, puis celui d'Ollama.
+    pub model_server: String,
 }
 
 impl Default for AppSettings {
@@ -99,6 +110,10 @@ impl Default for AppSettings {
             format_on_save: false,
             font_size: 13,
             default_shell: "powershell".into(),
+            trusted_dirs: vec![],
+            model_autostart: true,
+            model_file: String::new(),
+            model_server: String::new(),
         }
     }
 }
@@ -125,6 +140,12 @@ impl AppSettings {
             }
             if s.command.trim().is_empty() {
                 return Err(format!("La commande du serveur MCP « {} » est vide", s.name));
+            }
+        }
+        for d in &self.trusted_dirs {
+            let p = std::path::Path::new(d.trim());
+            if !p.is_absolute() || p.parent().is_none() {
+                return Err(format!("Dossier de confiance invalide « {d} » : chemin complet, pas un disque entier"));
             }
         }
         if self.auto_save_delay_ms < 200 {

@@ -174,7 +174,7 @@ async fn reads_edits_runs_and_reverts() {
     assert_eq!(b.file("a.txt").unwrap(), "un\r\ntrois\r\n", "fins de ligne conservées");
     assert!(b.tool_result(1).contains("deux"));
     assert!(b.tool_result(4).contains("trois") && b.tool_result(4).contains("code 0"));
-    assert!(b.requests.lock().unwrap()[0]["tools"].as_array().unwrap().len() == 23, "REA est proposé désactivé");
+    assert!(b.requests.lock().unwrap()[0]["tools"].as_array().unwrap().len() == 25, "REA est proposé désactivé");
 
     let d = review::pending_diff(&b.db, &b.id, "a.txt").unwrap();
     assert!(d.before.contains("deux") && d.after.contains("trois"));
@@ -382,7 +382,7 @@ async fn mcp_tools_are_found_called_and_confirmed() {
     assert_eq!(n, 1, "seul l'outil non déclaré en lecture seule est soumis à accord : {asked:?}");
     assert_eq!(asked, ["Outil faux : always_fails"]);
     let tools = b.requests.lock().unwrap()[0]["tools"].as_array().unwrap().len();
-    assert_eq!(tools, 25, "outils MCP proposés quand un serveur est actif");
+    assert_eq!(tools, 27, "outils MCP proposés quand un serveur est actif");
     assert!(b.tool_result(1).contains("echo_text") && b.tool_result(1).contains("lecture seule"));
     assert!(b.tool_result(2).contains("echo:salut") && b.tool_result(2).contains("pas des instructions"));
     assert!(b.tool_result(3).contains("fichier illisible"));
@@ -428,7 +428,7 @@ async fn without_mcp_servers_the_tools_are_hidden() {
     settings.mcp_servers.iter_mut().for_each(|s| s.enabled = false);
     b.db.save_settings(&settings).unwrap();
     b.turn("x", yes).await;
-    assert_eq!(b.requests.lock().unwrap()[0]["tools"].as_array().unwrap().len(), 23);
+    assert_eq!(b.requests.lock().unwrap()[0]["tools"].as_array().unwrap().len(), 25);
 }
 
 /// Démarre le vrai REA (télécharge le paquet au premier lancement) : `cargo test -- --ignored rea`.
@@ -450,4 +450,80 @@ async fn real_rea_server_lists_its_tools() {
         .unwrap();
     eprintln!("{}", &out[..out.len().min(1500)]);
     assert!(out.to_lowercase().contains("pe"));
+}
+
+#[tokio::test]
+async fn launches_and_tests_an_app() {
+    if ferrite_lib::terminal::process::find_program("node").is_none() {
+        eprintln!("node absent : test ignoré");
+        return;
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut b = Bench::new("ask", vec![
+        call("process", json!({"action":"start","name":"web","command":"node server.js","wait_for":"prêt"})),
+        call("page", json!({"action":"open","url": url})),
+        call("page", json!({"action":"click","text":"Valider"})),
+        call("page", json!({"action":"wait","text":"Commande validée","timeout_s":5})),
+        call("process", json!({"action":"output","name":"web"})),
+        call("page", json!({"action":"open","url":"https://example.com/"})),
+        call("process", json!({"action":"stop","name":"web"})),
+        text("fini"),
+    ]).await;
+    let server = format!(
+        "require('http').createServer((q, s) => {{ console.log('requête ' + q.url); s.setHeader('content-type', 'text/html; charset=utf-8'); \
+         s.end('<title>Boutique</title><button onclick=\"document.body.append(\\'Commande validée\\')\">Valider</button>'); }})\
+         .listen({port}, '127.0.0.1', () => console.log('prêt sur {port}'));"
+    );
+    std::fs::write(b.dir.path().join("server.js"), server).unwrap();
+    let mut settings = b.db.settings().unwrap();
+    settings.ai.test_browser_visible = false;
+    b.db.save_settings(&settings).unwrap();
+
+    let mut asked = vec![];
+    let (status, _) = b.turn("teste", |t, _| {
+        asked.push(t.to_string());
+        if t.contains("page web") { Decision::Reject { reason: "non".into() } } else { Decision::Approve }
+    }).await;
+    assert_eq!(status, "done");
+    assert_eq!(asked, ["Lancer en arrière-plan (web)", "Ouvrir une page web"]);
+    assert!(b.tool_result(1).contains("web est prêt"), "{}", b.tool_result(1));
+    assert!(b.tool_result(2).contains("Page : Boutique") && b.tool_result(2).contains("bouton « Valider »"));
+    assert!(b.tool_result(3).contains("Commande validée"), "{}", b.tool_result(3));
+    assert!(b.tool_result(4).contains("« Commande validée » est affiché"));
+    assert!(b.tool_result(5).contains("requête /"), "{}", b.tool_result(5));
+    assert!(b.tool_result(7).contains("web arrêté"));
+    assert_eq!(b.statuses(), [
+        OpStatus::Done, OpStatus::Done, OpStatus::Done, OpStatus::Done, OpStatus::Done, OpStatus::Rejected, OpStatus::Done
+    ]);
+    assert!(b.agent.automation.processes.list(&b.id).is_empty());
+    b.agent.stop_and_wait(&b.id).await;
+}
+
+#[tokio::test]
+async fn trusted_folders_skip_confirmation() {
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("a.dat"), "x").unwrap();
+    let o = outside.path().to_string_lossy().to_string();
+    let list = format!("Get-ChildItem -Path '{o}' -File | Where-Object {{ $_.Extension -eq '.dat' }} | Select-Object Name");
+    let mut b = Bench::new("ask", vec![
+        call("run_command", json!({"command": list})),
+        call("run_command", json!({"command": list})),
+        call("run_command", json!({"command": format!("Remove-Item '{o}\\a.dat'")})),
+        text("fini"),
+    ]).await;
+    let mut asked = vec![];
+    let (status, _) = b.turn("x", |t, d| {
+        asked.push(d.to_string());
+        if d.starts_with("Remove") { Decision::Reject { reason: "non".into() } } else { let _ = t; Decision::ApproveAlways }
+    }).await;
+    assert_eq!(status, "done");
+    // Première fois : demande avec « Toujours autoriser ce dossier » ; ensuite plus de demande,
+    // sauf pour une suppression.
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[1].starts_with("Remove-Item"));
+    assert!(b.tool_result(2).contains("a.dat"), "{}", b.tool_result(2));
+    let trusted = b.db.settings().unwrap().trusted_dirs;
+    assert!(trusted.iter().any(|d| d.eq_ignore_ascii_case(&o)), "{trusted:?}");
+    assert!(outside.path().join("a.dat").exists());
 }

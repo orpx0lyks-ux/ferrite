@@ -6,6 +6,7 @@ import type { PermissionMode } from "../../types";
 import { Markdown } from "../common/Markdown";
 import { Approval } from "./Approval";
 import { ChangesBar } from "./ChangesBar";
+import { ProcessesBar } from "./ProcessesBar";
 import { MessageView, Reasoning } from "./MessageView";
 
 export function Chat() {
@@ -76,6 +77,7 @@ export function Chat() {
           <button className="to-bottom icon" title="Aller en bas" onClick={() => follow(true)}><ArrowDown size={16} /></button>
         )}
       </div>
+      <ProcessesBar />
       <ChangesBar />
       <Composer />
     </div>

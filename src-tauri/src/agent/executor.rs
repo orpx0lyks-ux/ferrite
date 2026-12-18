@@ -17,6 +17,7 @@ use crate::error::{AppError, Result};
 use crate::security::Sandbox;
 use crate::sessions::{Database, OpStatus, Role, ToolCall, now_ms};
 use crate::settings::{AiSettings, ToolMode};
+use crate::automation::Automation;
 use crate::mcp::McpManager;
 use crate::settings::McpServerConfig;
 use crate::terminal::process::CommandOutput;
@@ -53,6 +54,8 @@ pub struct Agent {
     pub(super) memory: Mutex<HashMap<String, SessionMemory>>,
     runs: Mutex<HashMap<String, Run>>,
     pub(super) mcp: McpManager,
+    /// Programmes lancés et pages pilotées par l'agent.
+    pub automation: Automation,
     /// Serveurs ayant refusé l'API native d'outils.
     prompt_only: Mutex<HashSet<String>>,
 }
@@ -70,6 +73,7 @@ impl Agent {
             memory: Mutex::default(),
             runs: Mutex::default(),
             mcp: McpManager::default(),
+            automation: Automation::default(),
             prompt_only: Mutex::default(),
         })
     }
@@ -97,6 +101,7 @@ impl Agent {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         lock(&self.memory).remove(session);
+        self.automation.close_session(session).await;
     }
 
     pub fn resolve(&self, approval: &str, decision: Decision) -> bool {
@@ -480,6 +485,29 @@ fn summarize(c: &ToolCall) -> String {
             (_, q) => format!("Recherche d'outils MCP « {q} »"),
         },
         "mcp_call" => format!("{} : {}", a("server"), a("tool")),
+        "process" => match a("action").as_str() {
+            "start" => format!("Lancement de {} : {}", a("name"), a("command")),
+            "output" => format!("Sortie de {}", a("name")),
+            "stop" => format!("Arrêt de {}", a("name")),
+            _ => "Processus lancés".into(),
+        },
+        "page" => {
+            let on = match a("target") {
+                t if t.is_empty() || t == "browser" => String::new(),
+                t => format!(" ({t})"),
+            };
+            let what = match a("action").as_str() {
+                "open" => format!("Ouverture de {}", a("url")),
+                "click" if !a("ref").is_empty() => format!("Clic sur [{}]", a("ref")),
+                "click" => format!("Clic sur « {} »", a("text")),
+                "type" => format!("Saisie « {} »", a("text").chars().take(40).collect::<String>()),
+                "key" => format!("Touche {}", a("key")),
+                "wait" => format!("Attente de « {} »", a("text")),
+                "close" => "Fermeture du navigateur de test".into(),
+                _ => "Lecture de la page".into(),
+            };
+            format!("{what}{on}")
+        }
         other => other.to_string(),
     }
 }

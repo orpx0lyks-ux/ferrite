@@ -31,6 +31,8 @@ pub enum AgentEvent {
     ApprovalResolved { id: String },
     Change { change: Change },
     Usage { prompt_tokens: u64, completion_tokens: u64, context_size: u32 },
+    /// Programmes lancés par l'agent, encore suivis.
+    Processes { list: Vec<crate::automation::ProcessInfo> },
     Finished { status: String },
 }
 
