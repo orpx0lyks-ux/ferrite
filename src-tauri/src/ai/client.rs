@@ -30,6 +30,9 @@ impl ChatClient {
             .connect_timeout(Duration::from_secs(5))
             // L'évaluation d'un long prompt peut prendre plusieurs minutes sans rien émettre.
             .read_timeout(Duration::from_secs(900))
+            // Une connexion neuve par requête : llama-server peut fermer une connexion
+            // réutilisée pendant qu'il prépare la suivante (« error sending request »).
+            .pool_max_idle_per_host(0)
             .no_proxy()
             .build()?;
         Ok(Self { http, base: base_url.trim().trim_end_matches('/').to_string() })
@@ -41,7 +44,7 @@ impl ChatClient {
         } else if e.is_timeout() {
             AppError::msg("Le serveur IA ne répond plus")
         } else {
-            e.into()
+            AppError::msg(format!("Erreur réseau : {}", cause_chain(&e)))
         }
     }
 
@@ -85,10 +88,25 @@ impl ChatClient {
             body["tools"] = t;
         }
         let mut done = Completion::default();
-        let request = self.http.post(format!("{}/chat/completions", self.base)).json(&body).send();
-        let response = tokio::select! {
-            r = request => r.map_err(|e| self.explain(e))?,
-            _ = cancel.cancelled() => return Ok(done),
+        // Connexion perdue avant toute réponse : rien n'a été reçu, la requête peut être renvoyée.
+        let mut attempt = 0;
+        let response = loop {
+            let request = self.http.post(format!("{}/chat/completions", self.base)).json(&body).send();
+            let result = tokio::select! {
+                r = request => r,
+                _ = cancel.cancelled() => return Ok(done),
+            };
+            match result {
+                Ok(r) => break r,
+                Err(e) if attempt < RETRIES && !e.is_timeout() && !e.is_builder() => {
+                    attempt += 1;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(800 * attempt as u64)) => {}
+                        _ = cancel.cancelled() => return Ok(done),
+                    }
+                }
+                Err(e) => return Err(self.explain(e).into()),
+            }
         };
         let status = response.status();
         if !status.is_success() {
@@ -135,6 +153,24 @@ impl ChatClient {
     }
 }
 
+/// Nouvelles tentatives quand la connexion tombe avant toute réponse.
+const RETRIES: u32 = 2;
+
+/// Message d'erreur avec ses causes (« error sending request » seul n'apprend rien).
+fn cause_chain(e: &reqwest::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        let s_text = s.to_string();
+        if !text.contains(&s_text) {
+            text.push_str(" : ");
+            text.push_str(&s_text);
+        }
+        source = s.source();
+    }
+    text
+}
+
 fn check_error(v: &Value) -> Result<()> {
     match v.get("error").filter(|e| !e.is_null()) {
         Some(_) => Err(AppError::msg(format!("Erreur du serveur IA : {}", error_text(&v.to_string())))),
@@ -146,4 +182,65 @@ fn error_text(body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or_default();
     let m = v["error"]["message"].as_str().or_else(|| v["error"].as_str()).unwrap_or(body);
     m.chars().take(600).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Serveur qui coupe les `drops` premières connexions sans répondre, puis répond normalement.
+    async fn flaky(drops: usize) -> (String, Arc<AtomicUsize>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", l.local_addr().unwrap());
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                let mut buf = vec![0u8; 65536];
+                let _ = s.read(&mut buf).await;
+                if n < drops {
+                    drop(s);
+                    continue;
+                }
+                let body = r#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"OK"}}]}"#;
+                let r = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(r.as_bytes()).await;
+            }
+        });
+        (url, seen)
+    }
+
+    fn settings(url: &str) -> AiSettings {
+        AiSettings { base_url: url.into(), streaming: false, ..AiSettings::default() }
+    }
+
+    #[tokio::test]
+    async fn lost_connection_is_retried() {
+        let (url, seen) = flaky(2).await;
+        let c = ChatClient::new(&url).unwrap();
+        let msgs = vec![json!({"role": "user", "content": "x"})];
+        let done = c.chat(&settings(&url), msgs, None, &CancellationToken::new(), |_| {}).await.unwrap();
+        assert_eq!(done.content, "OK");
+        assert_eq!(seen.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn persistent_failure_explains_the_cause() {
+        let (url, seen) = flaky(100).await;
+        let c = ChatClient::new(&url).unwrap();
+        let msgs = vec![json!({"role": "user", "content": "x"})];
+        let Err(ChatError::Other(e)) = c.chat(&settings(&url), msgs, None, &CancellationToken::new(), |_| {}).await else {
+            panic!("erreur attendue")
+        };
+        assert_eq!(seen.load(Ordering::SeqCst), 3, "1 essai + 2 nouvelles tentatives");
+        let m = e.to_string();
+        assert!(m.starts_with("Erreur réseau : error sending request") && m.len() > 80, "{m}");
+    }
 }
