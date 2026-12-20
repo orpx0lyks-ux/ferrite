@@ -58,6 +58,8 @@ pub struct Agent {
     pub automation: Automation,
     /// Serveurs ayant refusé l'API native d'outils.
     prompt_only: Mutex<HashSet<String>>,
+    /// Serveur du modèle lancé par l'application, pour changer de modèle entre conversations.
+    pub model_server: std::sync::OnceLock<Arc<crate::model_server::ModelServer>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -75,6 +77,7 @@ impl Agent {
             mcp: McpManager::default(),
             automation: Automation::default(),
             prompt_only: Mutex::default(),
+            model_server: std::sync::OnceLock::new(),
         })
     }
 
@@ -165,6 +168,9 @@ impl Drop for RunGuard {
     fn drop(&mut self) {
         self.agent.approvals.clear(&self.session);
         let _ = self.agent.db.set_session_status(&self.session, self.status);
+        if let Some(m) = self.agent.model_server.get() {
+            m.release(&self.session);
+        }
         lock(&self.agent.runs).remove(&self.session);
         self.agent.sink.emit(&self.session, AgentEvent::Finished { status: self.status.into() });
     }
@@ -191,7 +197,23 @@ impl Turn<'_> {
         self.emit(AgentEvent::Activity { label: label.into() });
     }
 
+    /// Charge le modèle choisi pour cette conversation s'il n'est pas celui du serveur.
+    async fn load_model(&self) -> Result<()> {
+        let Some(server) = self.agent.model_server.get() else { return Ok(()) };
+        let mut app = self.agent.db.settings()?;
+        app.ai = self.settings.clone();
+        if server.needs_switch(&app) {
+            self.activity(&format!("Chargement de {}…", self.settings.model));
+        }
+        let load = server.use_model(self.id, &app);
+        tokio::select! {
+            r = load => r.map_err(AppError::Msg),
+            _ = self.cancel.cancelled() => Err(AppError::Cancelled),
+        }
+    }
+
     async fn run(&self) -> Result<()> {
+        self.load_model().await?;
         let client = ChatClient::new(&self.settings.base_url)?;
         let mut last_call: Option<(String, usize)> = None;
         for _ in 0..self.settings.max_steps {

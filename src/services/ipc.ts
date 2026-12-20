@@ -3,7 +3,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AppError, AppSettings, Bounds, Change, Commit, Decision, Entry, FsChange, GitStatus, SearchMatch, SearchOptions,
-  Session, SessionData, Shell, TextFile, ProcessInfo, ModelServerInfo } from "../types";
+  Session, SessionData, Shell, TextFile, ProcessInfo, ModelServerInfo, CatalogModel } from "../types";
 
 export const api = {
   settingsGet: () => invoke<AppSettings>("settings_get"),
@@ -12,6 +12,9 @@ export const api = {
   modelServerStatus: () => invoke<ModelServerInfo>("model_server_status"),
   modelServerStart: () => invoke<ModelServerInfo>("model_server_start"),
   modelServerStop: () => invoke<ModelServerInfo>("model_server_stop"),
+  modelCatalog: () => invoke<CatalogModel[]>("model_catalog"),
+  modelDownload: (id: string) => invoke<string>("model_download", { id }),
+  modelDownloadCancel: (id: string) => invoke<void>("model_download_cancel", { id }),
   mcpTest: (command: string) => invoke<{ server: string; tools: string[] }>("mcp_test", { command }),
 
   sessionList: (query: string) => invoke<Session[]>("session_list", { query }),

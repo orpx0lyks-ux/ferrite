@@ -255,6 +255,24 @@ pub async fn model_server_start(st: St<'_>) -> Result<ModelServerInfo> {
     Ok(model_info(&st))
 }
 
+/// Modèles du catalogue : présents ou non, téléchargement en cours.
+#[tauri::command(async)]
+pub fn model_catalog(st: St) -> Result<Vec<crate::models::ModelInfo>> {
+    Ok(st.downloads.catalog(&st.db.settings()?))
+}
+
+#[tauri::command(async)]
+pub fn model_download(st: St, id: String) -> Result<String> {
+    let dir = crate::models::download_dir(&st.db.settings()?);
+    st.downloads.start(&id, dir.clone()).map_err(AppError::Msg)?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn model_download_cancel(st: St, id: String) {
+    st.downloads.cancel(&id);
+}
+
 #[tauri::command]
 pub fn model_server_stop(st: St) -> ModelServerInfo {
     st.model.stop();

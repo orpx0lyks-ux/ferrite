@@ -2,7 +2,8 @@ import { ArrowDown, ArrowUp, Eye, Pencil, Square } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAgent } from "../../stores/agent";
 import { effectiveAi, useApp } from "../../stores/app";
-import type { PermissionMode } from "../../types";
+import type { CatalogModel, PermissionMode } from "../../types";
+import { api } from "../../services/ipc";
 import { Markdown } from "../common/Markdown";
 import { Approval } from "./Approval";
 import { ChangesBar } from "./ChangesBar";
@@ -174,7 +175,8 @@ function Composer() {
         <button className="icon" title={preview ? "Modifier" : "Aperçu Markdown"} aria-pressed={preview} onClick={() => setPreview(!preview)}>
           {preview ? <Pencil size={14} /> : <Eye size={15} />}
         </button>
-        <span className="grow model ellipsis" title={`${ai?.model}\n${ai?.base_url}`}>{ai?.model}</span>
+        <span className="grow" />
+        <ModelPicker model={ai?.model ?? ""} disabled={running} />
         {usage && (
           <span className={`usage ${percent > 80 ? "high" : ""}`} title={`Contexte : ${usage.used.toLocaleString("fr-FR")} jetons sur ${usage.size.toLocaleString("fr-FR")}`}>
             {percent} %
@@ -187,5 +189,40 @@ function Composer() {
         )}
       </div>
     </div>
+  );
+}
+
+/** Modèle de cette conversation : un autre modèle du catalogue est chargé au prochain message. */
+function ModelPicker({ model, disabled }: { model: string; disabled: boolean }) {
+  const [catalog, setCatalog] = useState<CatalogModel[]>([]);
+  const modal = useApp((s) => s.modal);
+  useEffect(() => {
+    if (modal) return;
+    void api.modelCatalog().then(setCatalog).catch(() => setCatalog([]));
+  }, [modal]);
+  const known = catalog.some((m) => m.id.toLowerCase() === model.toLowerCase());
+  const choose = (id: string) => {
+    const app = useApp.getState();
+    const m = catalog.find((c) => c.id === id);
+    if (!m || !app.session) return;
+    // Réglages recommandés pour ce modèle, propres à cette conversation.
+    void app.saveSessionSettings({
+      ...app.session.settings, model: m.id, temperature: m.temperature, top_p: m.top_p, context_size: m.context_size,
+    });
+  };
+  const ai = effectiveAi(useApp.getState());
+  return (
+    <select
+      className="model-picker" value={known ? catalog.find((m) => m.id.toLowerCase() === model.toLowerCase())!.id : model}
+      disabled={disabled} title={`Modèle de cette conversation\n${ai?.base_url ?? ""}`}
+      onChange={(e) => choose(e.target.value)}
+    >
+      {!known && <option value={model}>{model}</option>}
+      {catalog.map((m) => (
+        <option key={m.id} value={m.id} disabled={!m.path}>
+          {m.label}{m.path ? "" : " (à télécharger)"}
+        </option>
+      ))}
+    </select>
   );
 }

@@ -14,7 +14,8 @@ pub fn system_prompt(sb: &Sandbox, s: &AiSettings, mcp: &[McpServerConfig]) -> S
         .join(", ");
     let mut out = format!(
         "Tu es l'agent de développement de Ferrite, un IDE local sous Windows 11. Tu travailles directement sur le \
-projet de l'utilisateur avec les outils fournis.
+projet de l'utilisateur avec les outils fournis. Le modèle qui t'anime est {model}, exécuté en local ; si on te \
+demande quel modèle tu es, c'est celui-là.
 
 Projet : {root}
 Type détecté : {project}
@@ -36,6 +37,7 @@ puis vérifie de nouveau.
 - Termine par un court résumé : ce qui a changé, ce qui a été vérifié, ce qui reste. N'affirme jamais qu'un test passe \
 sans l'avoir exécuté.
 - Réponds dans la langue de l'utilisateur.",
+        model = crate::models::find(&s.model).map(|m| m.label).unwrap_or(&s.model),
         root = sb.root().display(),
         project = if project.is_empty() { "indéterminé" } else { &project },
     );

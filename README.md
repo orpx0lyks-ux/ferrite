@@ -7,16 +7,24 @@ servi sur votre machine par llama.cpp. Aucune API cloud n'est nécessaire.
 
 1. Installer Ferrite avec `Ferrite_x.y.z_x64-setup.exe`, depuis la page
    [Releases](https://github.com/orpx0lyks-ux/ferrite/releases/latest).
-2. Placer `Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf` (environ 18,6 Go) dans `models\`.
-3. Lancer Ferrite. Si rien ne répond à l'adresse du modèle, Ferrite démarre lui-même llama-server (celui du PATH, sinon
-   celui d'Ollama) avec le modèle, sans fenêtre, et l'arrête en se fermant. Le fichier du modèle et llama-server.exe se
-   règlent dans **Paramètres › Serveur du modèle**. Pour le lancer à la main à la place :
+2. Télécharger un modèle dans **Paramètres › Modèles** (reprise après coupure, empreinte SHA-256 vérifiée) :
+   - **Qwen3 Coder 30B A3B** (Q4_K_M, 18,6 Go) : spécialisé en code ;
+   - **Qwen4 35B A3B Uncensored** (AD-IQ3_S + Repair LoRA, 31 Go) : généraliste avec réflexion. Prévu pour une carte
+     de 24 Go : 19,6 Go en mémoire vidéo, sa table n-grammes de 11,5 Go reste en mémoire vive. Il demande un
+     llama.cpp récent (b13547 ou plus) : celui fourni avec Ollama ne le charge pas encore.
+3. Lancer Ferrite. Si rien ne répond à l'adresse du modèle, Ferrite démarre lui-même llama-server (celui du PATH, puis
+   `~\llama.cpp\llama-server.exe`, puis celui d'Ollama) avec le modèle, sans fenêtre, et l'arrête en se fermant.
+   llama-server.exe et le dossier des modèles se règlent dans **Paramètres › Modèles**. Pour le lancer à la main :
 
    ```powershell
    .\scripts\demarrer-modele.ps1
    ```
 
 4. Créer une session et choisir le dossier du projet.
+
+Le modèle se choisit pour chaque conversation, dans la barre sous la zone de saisie, avec ses réglages recommandés.
+Un seul modèle tient en mémoire vidéo : au message suivant, Ferrite relance llama-server avec le modèle choisi (une
+vingtaine de secondes), sauf si une autre conversation en cours utilise encore l'autre.
 
 Tout serveur compatible OpenAI convient. L'adresse, le modèle, la température et la taille du contexte se règlent dans
 **Paramètres**, pour toute l'application ou pour une seule session. La taille du contexte doit être la même que celle

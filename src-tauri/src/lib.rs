@@ -12,6 +12,7 @@
 pub mod agent;
 pub mod automation;
 pub mod model_server;
+pub mod models;
 pub mod ai;
 mod app;
 pub mod browser;

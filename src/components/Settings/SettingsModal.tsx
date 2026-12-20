@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorOf } from "../../services/ipc";
 import { useApp } from "../../stores/app";
 import { useUpdates } from "../../stores/updates";
-import type { AiSettings, AppSettings, McpServer, ModelServerInfo } from "../../types";
+import type { AiSettings, AppSettings, CatalogModel, McpServer, ModelServerInfo } from "../../types";
 import { Modal } from "../common/Modal";
 
 type Page = "ai" | "model" | "session" | "editor" | "trusted" | "mcp" | "about";
@@ -34,7 +34,7 @@ export function SettingsModal() {
     <Modal title="Paramètres" onClose={close} width={640}>
       <div className="settings-tabs" role="tablist">
         <button role="tab" aria-selected={page === "ai"} onClick={() => setPage("ai")}>Modèle et agent</button>
-        <button role="tab" aria-selected={page === "model"} onClick={() => setPage("model")}>Serveur du modèle</button>
+        <button role="tab" aria-selected={page === "model"} onClick={() => setPage("model")}>Modèles</button>
         {session && <button role="tab" aria-selected={page === "session"} onClick={() => setPage("session")}>Cette session</button>}
         <button role="tab" aria-selected={page === "editor"} onClick={() => setPage("editor")}>Éditeur et terminal</button>
         <button role="tab" aria-selected={page === "trusted"} onClick={() => setPage("trusted")}>Dossiers autorisés</button>
@@ -230,6 +230,15 @@ function ModelForm({ app, setApp }: { app: AppSettings; setApp: (a: AppSettings)
   const d = describe(status);
   return (
     <div className="form">
+      <ModelCatalog />
+      <label>
+        Dossier des modèles téléchargés
+        <input
+          value={app.models_dir} placeholder="Vide : dossier du fichier du modèle ci-dessous, sinon ~\models"
+          onChange={(e) => setApp({ ...app, models_dir: e.target.value })}
+        />
+      </label>
+      <h4 className="section-title">Serveur du modèle</h4>
       <p className="hint">
         Au lancement, si l'adresse du modèle est locale ({app.ai.base_url}) et que rien n'y répond, Ferrite démarre
         llama-server avec le modèle, sans fenêtre. Il s'arrête avec Ferrite, ce qui libère la mémoire vidéo.
@@ -248,7 +257,7 @@ function ModelForm({ app, setApp }: { app: AppSettings; setApp: (a: AppSettings)
       <label>
         llama-server.exe
         <input
-          value={app.model_server} placeholder="Vide : llama-server du PATH, puis celui d'Ollama"
+          value={app.model_server} placeholder="Vide : PATH, puis ~\llama.cpp, puis celui d'Ollama"
           onChange={(e) => setApp({ ...app, model_server: e.target.value })}
         />
       </label>
@@ -262,6 +271,60 @@ function ModelForm({ app, setApp }: { app: AppSettings; setApp: (a: AppSettings)
       </span>
       {d.text && <small className={d.ok ? "ok-text" : "error-text"} style={{ whiteSpace: "pre-wrap" }}>{d.text}</small>}
       {status && <small>Journal : {status.log}</small>}
+    </div>
+  );
+}
+
+const gb = (n: number) => `${(n / 1e9).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Go`;
+
+/** Modèles proposés par Ferrite : présence, téléchargement et avancement. */
+function ModelCatalog() {
+  const [models, setModels] = useState<CatalogModel[]>([]);
+  useEffect(() => {
+    const read = () => void api.modelCatalog().then(setModels).catch(() => {});
+    read();
+    const t = setInterval(read, 1000);
+    return () => clearInterval(t);
+  }, []);
+  const act = (f: Promise<unknown>) =>
+    void f.then(() => api.modelCatalog().then(setModels)).catch((e) => useApp.getState().toast(errorOf(e).message, "error"));
+  return (
+    <div className="catalog">
+      <p className="hint">
+        Le modèle se choisit pour chaque conversation, sous la zone de saisie. Un seul modèle tient en mémoire vidéo :
+        changer de modèle relance le serveur (une quinzaine de secondes).
+      </p>
+      {models.map((m) => {
+        const d = m.download;
+        const active = d && (d.phase === "download" || d.phase === "verify");
+        const percent = d && d.total ? Math.floor((d.done / d.total) * 100) : 0;
+        return (
+          <div key={m.id} className="catalog-row">
+            <div className="catalog-text">
+              <strong>{m.label}</strong> <small>{gb(m.size)} · {m.repo}</small>
+              <small className="hint">{m.description}</small>
+              {m.path && !active && <small className="ok-text ellipsis" title={m.path}>Installé : {m.path}</small>}
+              {active && (
+                <>
+                  <progress max={100} value={percent} />
+                  <small>
+                    {d.phase === "verify"
+                      ? `Vérification de ${d.file}…`
+                      : `${percent} % · ${gb(d.done)} sur ${gb(d.total)}${d.speed ? ` · ${(d.speed / 1e6).toFixed(0)} Mo/s` : ""}`}
+                  </small>
+                </>
+              )}
+              {d?.phase === "failed" && <small className="error-text">{d.message}</small>}
+              {d?.phase === "cancelled" && <small>{d.message}</small>}
+            </div>
+            {active ? (
+              <button type="button" className="btn" onClick={() => act(api.modelDownloadCancel(m.id))}>Interrompre</button>
+            ) : (
+              !m.path && <button type="button" className="btn" onClick={() => act(api.modelDownload(m.id))}>Télécharger</button>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

@@ -103,8 +103,10 @@ pub struct AppSettings {
     pub model_autostart: bool,
     /// Fichier .gguf du modèle ; vide : recherche dans les dossiers habituels.
     pub model_file: String,
-    /// llama-server.exe ; vide : PATH, puis celui d'Ollama.
+    /// llama-server.exe ; vide : PATH, puis ~\\llama.cpp, puis celui d'Ollama.
     pub model_server: String,
+    /// Dossier où télécharger les modèles ; vide : celui du modèle actuel, sinon ~/models.
+    pub models_dir: String,
 }
 
 impl Default for AppSettings {
@@ -121,6 +123,7 @@ impl Default for AppSettings {
             model_autostart: true,
             model_file: String::new(),
             model_server: String::new(),
+            models_dir: String::new(),
         }
     }
 }

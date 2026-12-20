@@ -1,6 +1,6 @@
 [package]
 name = "ferrite"
-version = "0.4.5"
+version = "0.4.6"
 description = "IDE agentique local pour Windows"
 edition = "2024"
 rust-version = "1.94"
@@ -25,6 +25,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync", "net", "io-std"] }
 tokio-util = "0.7"
 futures-util = "0.3"
+sha2 = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
@@ -47,7 +48,7 @@ tauri-plugin-updater = "2"
 tokio-tungstenite = "0.28"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Threading", "Win32_System_Console", "Win32_System_JobObjects", "Win32_Security", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Threading", "Win32_System_Console", "Win32_System_JobObjects", "Win32_Security", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem"] }
 # Bureau virtuel de l'agent (interfaces internes de l'Explorateur, Windows 11 24H2 et suivants).
 winvd = "0.0.49"
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_Com"] }

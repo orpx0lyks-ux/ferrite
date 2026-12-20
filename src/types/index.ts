@@ -38,6 +38,29 @@ export interface AppSettings {
   model_autostart: boolean;
   model_file: string;
   model_server: string;
+  models_dir: string;
+}
+
+/** Modèle du catalogue de Ferrite. */
+export interface CatalogModel {
+  id: string;
+  label: string;
+  description: string;
+  repo: string;
+  size: number;
+  /** Fichier principal s'il est présent. */
+  path: string | null;
+  temperature: number;
+  top_p: number;
+  context_size: number;
+  download: {
+    phase: "download" | "verify" | "done" | "failed" | "cancelled";
+    file: string;
+    done: number;
+    total: number;
+    speed: number;
+    message: string;
+  } | null;
 }
 
 /** Serveur du modèle démarré par Ferrite. */
