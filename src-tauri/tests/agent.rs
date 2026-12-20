@@ -638,3 +638,33 @@ async fn fruitless_varied_scan_is_stopped() {
     assert!((3..6).contains(&n), "coupé après quelques balayages, pas tous : {n} appels");
     assert!(b.db.messages(&b.id).unwrap().last().unwrap().content.contains("nouveau"));
 }
+
+/// Balayage utile : des commandes presque identiques (elles ne diffèrent que d'un
+/// détail) mais qui rapportent chacune des fichiers différents. L'écho de la commande
+/// ne doit pas les faire passer pour une boucle : ce qui compte est la sortie obtenue.
+#[tokio::test]
+async fn varied_scan_with_fresh_results_is_not_a_loop() {
+    let exts = ["q1", "q2", "q3", "q4", "q5", "q6"];
+    let scan = |ext: &str| {
+        call("run_command", json!({
+            "command": format!(
+                "Get-ChildItem -File | Where-Object {{ $_.Extension -eq '.{ext}' }} | Select-Object Name"
+            )
+        }))
+    };
+    let replies: Vec<Reply> = exts.iter().map(|e| scan(e)).chain([text("inventaire terminé")]).collect();
+    let mut b = Bench::new("auto", replies).await;
+    // Un fichier différent par extension : chaque balayage renvoie un nom distinct.
+    for (i, e) in exts.iter().enumerate() {
+        std::fs::write(b.dir.path().join(format!("piece{i}.{e}")), "x").unwrap();
+    }
+    let (status, _) = b.turn("inventorie", yes).await;
+    assert_eq!(status, "done", "un balayage qui rapporte à chaque fois ne doit pas être coupé");
+    assert_eq!(b.statuses().len(), 6, "les six balayages passent");
+    assert!(
+        b.requests.lock().unwrap().iter().all(|r| r["messages"].as_array().unwrap().iter().all(|m| {
+            m["content"].as_str().is_none_or(|c| !c.contains("rien obtenir de nouveau") && !c.contains("changer complètement"))
+        })),
+        "aucun avertissement de boucle sur un balayage fructueux"
+    );
+}

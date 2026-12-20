@@ -46,23 +46,25 @@ impl Recent {
     }
 }
 
-/// Similarité de Jaccard sur les mots (0 à 1) ; deux textes vides sont identiques.
-fn similarity(a: &str, b: &str) -> f64 {
-    fn tokens(s: &str) -> HashSet<String> {
-        s.chars()
-            .take(2000)
-            .collect::<String>()
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|t| !t.is_empty())
-            .map(|t| t.to_lowercase())
-            .collect()
-    }
-    let (x, y) = (tokens(a), tokens(b));
-    let union = x.union(&y).count();
+/// Mots d'un texte, en minuscules, sans les nombres (durées, tailles, numéros de
+/// ligne : du bruit qui varie sans rien changer au fond). Borné pour rester léger.
+fn tokens(s: &str) -> HashSet<String> {
+    s.chars()
+        .take(2000)
+        .collect::<String>()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty() && !t.bytes().all(|b| b.is_ascii_digit()))
+        .map(|t| t.to_lowercase())
+        .collect()
+}
+
+/// Similarité de Jaccard entre deux ensembles de mots (0 à 1) ; deux vides sont identiques.
+fn jaccard(x: &HashSet<String>, y: &HashSet<String>) -> f64 {
+    let union = x.union(y).count();
     if union == 0 {
         return 1.0;
     }
-    x.intersection(&y).count() as f64 / union as f64
+    x.intersection(y).count() as f64 / union as f64
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -328,16 +330,23 @@ impl Turn<'_> {
                 }
 
                 // Répétition approximative : le même type d'appel, aux arguments semblables,
-                // qui ne renvoie plus rien de neuf. C'est ce qui distingue un balayage stérile
-                // (mêmes résultats) de la lecture de fichiers différents (résultats différents).
-                let akin: Vec<&Recent> = recent
+                // qui ne renvoie plus rien de neuf. On compare non pas le résultat brut (il
+                // contient l'écho de la commande, presque identique d'un appel à l'autre), mais
+                // ce qu'il a réellement produit — le résultat privé des mots de sa propre commande.
+                // C'est ce qui distingue un balayage stérile (mêmes sorties) de la lecture de
+                // fichiers différents (sorties différentes).
+                let cur_args = tokens(&args);
+                let akin: Vec<HashSet<String>> = recent
                     .iter()
-                    .filter(|r| r.tool == name && similarity(&r.args, &args) >= SIM)
+                    .filter(|r| r.tool == name && jaccard(&tokens(&r.args), &cur_args) >= SIM)
+                    .map(|r| &tokens(&r.result) - &tokens(&r.args))
                     .collect();
-                let stale = match akin.last() {
-                    Some(last) => akin.iter().filter(|r| similarity(&r.result, &last.result) >= SIM).count(),
-                    None => 0,
-                };
+                // Plus grand sous-ensemble dont les sorties sont quasi identiques.
+                let stale = akin
+                    .iter()
+                    .map(|a| akin.iter().filter(|b| jaccard(a, b) >= SIM).count())
+                    .max()
+                    .unwrap_or(0);
                 if stale >= FUZZY_STOP {
                     return Err(AppError::msg(format!(
                         "Agent arrêté : il relance {name} sans rien obtenir de nouveau. Changer \
