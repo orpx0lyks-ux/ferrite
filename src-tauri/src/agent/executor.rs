@@ -1,6 +1,6 @@
 //! Boucle de l'agent : demander au modèle, exécuter ses outils, recommencer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -22,8 +22,10 @@ use crate::mcp::McpManager;
 use crate::settings::McpServerConfig;
 use crate::terminal::process::CommandOutput;
 
-/// Au-delà, le même appel répété à l'identique arrête la boucle.
-const MAX_REPEATS: usize = 4;
+/// Derniers appels observés pour détecter une boucle (répétition ou va-et-vient).
+const LOOP_WINDOW: usize = 6;
+/// Dans cette fenêtre, un même appel vu ce nombre de fois arrête la boucle.
+const MAX_REPEATS: usize = 3;
 
 #[derive(Default, Clone, Serialize)]
 pub struct Snapshot {
@@ -215,7 +217,7 @@ impl Turn<'_> {
     async fn run(&self) -> Result<()> {
         self.load_model().await?;
         let client = ChatClient::new(&self.settings.base_url)?;
-        let mut last_call: Option<(String, usize)> = None;
+        let mut recent: VecDeque<String> = VecDeque::new();
         for _ in 0..self.settings.max_steps {
             let done = self.ask(&client).await?;
             let cancelled = self.cancel.is_cancelled();
@@ -270,17 +272,25 @@ impl Turn<'_> {
 
             for (call, valid) in calls {
                 let key = format!("{} {}", call.name, call.arguments);
-                let repeats = match &last_call {
-                    Some((k, n)) if *k == key => n + 1,
-                    _ => 1,
-                };
-                last_call = Some((key, repeats));
-                if repeats > MAX_REPEATS {
+                recent.push_back(key.clone());
+                while recent.len() > LOOP_WINDOW {
+                    recent.pop_front();
+                }
+                // Boucle : les appels récents se réduisent à un seul qui se répète, ou à
+                // un va-et-vient entre deux commandes une fois la fenêtre assez remplie.
+                // Trois appels distincts qui alternent (éditer, construire, tester) non.
+                let occurs = recent.iter().filter(|k| **k == key).count();
+                let distinct = recent.iter().collect::<HashSet<_>>().len();
+                let looping = distinct == 1 || (distinct == 2 && recent.len() >= 4);
+                if looping && occurs >= MAX_REPEATS {
                     return Err(AppError::msg(format!(
-                        "Agent arrêté : il répète le même appel à {} sans progresser",
+                        "Agent arrêté : il répète {} sans progresser. Reformuler la demande ou \
+                         préciser l'étape suivante.",
                         call.name
                     )));
                 }
+                // `repeats` > 1 fait ajouter un avertissement au résultat (voir execute).
+                let repeats = if looping { occurs } else { 1 };
                 self.execute(message_id, call, valid, repeats).await?;
             }
         }
@@ -381,8 +391,11 @@ impl Turn<'_> {
         };
         // Un résultat ne doit pas occuper plus d'un quart du contexte environ.
         result = truncate_middle(&result, (self.settings.context_size as usize * 3) / 4);
-        if repeats > 2 {
-            result.push_str("\n\nAttention : cet appel a déjà été fait à l'identique. Changer d'approche.");
+        if repeats >= 2 {
+            result.push_str(
+                "\n\nAttention : ce même appel vient d'être fait et a donné le même résultat. Ne pas le refaire : \
+                 changer complètement d'approche, ou conclure avec ce qui est déjà connu.",
+            );
         }
         op.status = status;
         op.result = result;

@@ -308,7 +308,8 @@ async fn endless_repetition_is_stopped() {
     let (status, _) = b.turn("x", yes).await;
     assert_eq!(status, "error");
     assert_eq!(b.db.messages(&b.id).unwrap().last().unwrap().role, Role::Notice);
-    assert_eq!(b.requests.lock().unwrap().len(), 5);
+    // Trois appels identiques d'affilée suffisent : inutile de tous les répéter.
+    assert_eq!(b.requests.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -567,4 +568,50 @@ async fn switching_to_auto_mid_turn_stops_the_questions() {
     assert_eq!(asked.len(), 2, "{asked:?}");
     assert!(asked[1].starts_with("Remove-Item"));
     assert!(b.dir.path().join("a.txt").exists());
+}
+
+/// Va-et-vient entre deux commandes : la boucle est repérée et arrêtée, même sans
+/// répétition consécutive, et le modèle est prévenu avant l'arrêt.
+#[tokio::test]
+async fn ping_pong_loop_is_stopped() {
+    let a = || call("run_command", json!({"command": "Get-Content a.txt"}));
+    let bb = || call("run_command", json!({"command": "Get-ChildItem"}));
+    // A B A B A : au 5e appel, A est vu 3 fois dans la fenêtre.
+    let mut b = Bench::new("auto", vec![a(), bb(), a(), bb(), a(), bb(), text("jamais atteint")]).await;
+    let (status, _) = b.turn("x", yes).await;
+    assert_eq!(status, "error", "la boucle doit arrêter le tour");
+    let n = b.statuses().len();
+    assert!(n < 5, "la boucle est coupée avant d'épuiser les réponses : {n} appels");
+    // Un avertissement est transmis au modèle dès la première répétition.
+    assert!(
+        b.requests.lock().unwrap().iter().any(|r| r["messages"].as_array().unwrap().iter().any(|m| {
+            m["content"].as_str().is_some_and(|c| c.contains("changer complètement d'approche"))
+        })),
+        "le modèle est prévenu avant l'arrêt"
+    );
+    assert!(b.db.messages(&b.id).unwrap().iter().any(|m| m.content.contains("répète")));
+}
+
+/// Boucle de développement légitime (éditer, construire, tester) : trois appels
+/// distincts qui alternent ne doivent pas être pris pour une boucle.
+#[tokio::test]
+async fn edit_build_test_cycle_is_not_a_loop() {
+    let edit = |n: &str| call("apply_patch", json!({"path": "a.txt", "old_text": "deux", "new_text": n}));
+    let build = || call("run_command", json!({"command": "cargo build"}));
+    let test = || call("run_command", json!({"command": "cargo test"}));
+    let mut b = Bench::new("auto", vec![
+        edit("trois"), build(), test(),
+        edit("quatre"), build(), test(),
+        edit("cinq"), build(), test(),
+        text("corrigé"),
+    ]).await;
+    let (status, _) = b.turn("corrige", yes).await;
+    assert_eq!(status, "done", "une vraie itération ne doit pas être coupée");
+    assert_eq!(b.statuses().len(), 9);
+    assert!(
+        b.requests.lock().unwrap().iter().all(|r| r["messages"].as_array().unwrap().iter().all(|m| {
+            m["content"].as_str().is_none_or(|c| !c.contains("changer complètement d'approche"))
+        })),
+        "aucun avertissement de boucle sur un cycle légitime"
+    );
 }
