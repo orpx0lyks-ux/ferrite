@@ -615,3 +615,26 @@ async fn edit_build_test_cycle_is_not_a_loop() {
         "aucun avertissement de boucle sur un cycle légitime"
     );
 }
+
+/// Boucle aux arguments variés : le modèle rebalaie le dossier extension par extension,
+/// chaque commande différant d'un détail mais ne renvoyant jamais rien. Aucun appel n'est
+/// identique, mais la répétition stérile doit tout de même être coupée.
+#[tokio::test]
+async fn fruitless_varied_scan_is_stopped() {
+    let scan = |ext: &str| {
+        call("run_command", json!({
+            "command": format!(
+                "Get-ChildItem -File | Where-Object {{ $_.Extension -eq '.{ext}' }} | Select-Object FullName, Length"
+            )
+        }))
+    };
+    let mut b = Bench::new("auto", vec![
+        scan("dat"), scan("bin"), scan("cfg"), scan("rar"), scan("png"), scan("ico"),
+        text("jamais atteint"),
+    ]).await;
+    let (status, _) = b.turn("explore", yes).await;
+    assert_eq!(status, "error", "le balayage stérile doit arrêter le tour");
+    let n = b.statuses().len();
+    assert!((3..6).contains(&n), "coupé après quelques balayages, pas tous : {n} appels");
+    assert!(b.db.messages(&b.id).unwrap().last().unwrap().content.contains("nouveau"));
+}

@@ -26,6 +26,44 @@ use crate::terminal::process::CommandOutput;
 const LOOP_WINDOW: usize = 6;
 /// Dans cette fenêtre, un même appel vu ce nombre de fois arrête la boucle.
 const MAX_REPEATS: usize = 3;
+/// Deux textes qui partagent cette fraction de mots sont tenus pour semblables.
+const SIM: f64 = 0.8;
+/// Appels récents du même type, aux arguments et résultats semblables, avant l'arrêt.
+const FUZZY_STOP: usize = 4;
+
+/// Un appel exécuté, gardé pour repérer une répétition même approximative.
+struct Recent {
+    tool: String,
+    /// Arguments sérialisés en JSON.
+    args: String,
+    /// Résultat renvoyé au modèle, avant tout avertissement ajouté.
+    result: String,
+}
+
+impl Recent {
+    fn key(&self) -> String {
+        format!("{} {}", self.tool, self.args)
+    }
+}
+
+/// Similarité de Jaccard sur les mots (0 à 1) ; deux textes vides sont identiques.
+fn similarity(a: &str, b: &str) -> f64 {
+    fn tokens(s: &str) -> HashSet<String> {
+        s.chars()
+            .take(2000)
+            .collect::<String>()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .map(|t| t.to_lowercase())
+            .collect()
+    }
+    let (x, y) = (tokens(a), tokens(b));
+    let union = x.union(&y).count();
+    if union == 0 {
+        return 1.0;
+    }
+    x.intersection(&y).count() as f64 / union as f64
+}
 
 #[derive(Default, Clone, Serialize)]
 pub struct Snapshot {
@@ -217,7 +255,7 @@ impl Turn<'_> {
     async fn run(&self) -> Result<()> {
         self.load_model().await?;
         let client = ChatClient::new(&self.settings.base_url)?;
-        let mut recent: VecDeque<String> = VecDeque::new();
+        let mut recent: VecDeque<Recent> = VecDeque::new();
         for _ in 0..self.settings.max_steps {
             let done = self.ask(&client).await?;
             let cancelled = self.cancel.is_cancelled();
@@ -271,27 +309,49 @@ impl Turn<'_> {
             }
 
             for (call, valid) in calls {
-                let key = format!("{} {}", call.name, call.arguments);
-                recent.push_back(key.clone());
+                let (name, args) = (call.name.clone(), call.arguments.to_string());
+                let key = format!("{name} {args}");
+
+                // Répétition stricte : les appels récents se réduisent à un seul qui se
+                // répète, ou à un va-et-vient entre deux une fois la fenêtre assez remplie.
+                // Trois appels distincts qui alternent (éditer, construire, tester) non.
+                let occurs = recent.iter().filter(|r| r.key() == key).count() + 1;
+                let mut keys: HashSet<String> = recent.iter().map(|r| r.key()).collect();
+                keys.insert(key);
+                let window = recent.len() + 1;
+                let strict = keys.len() == 1 || (keys.len() == 2 && window >= 4);
+                if strict && occurs >= MAX_REPEATS {
+                    return Err(AppError::msg(format!(
+                        "Agent arrêté : il répète {name} sans progresser. Reformuler la demande ou \
+                         préciser l'étape suivante."
+                    )));
+                }
+
+                // Répétition approximative : le même type d'appel, aux arguments semblables,
+                // qui ne renvoie plus rien de neuf. C'est ce qui distingue un balayage stérile
+                // (mêmes résultats) de la lecture de fichiers différents (résultats différents).
+                let akin: Vec<&Recent> = recent
+                    .iter()
+                    .filter(|r| r.tool == name && similarity(&r.args, &args) >= SIM)
+                    .collect();
+                let stale = match akin.last() {
+                    Some(last) => akin.iter().filter(|r| similarity(&r.result, &last.result) >= SIM).count(),
+                    None => 0,
+                };
+                if stale >= FUZZY_STOP {
+                    return Err(AppError::msg(format!(
+                        "Agent arrêté : il relance {name} sans rien obtenir de nouveau. Changer \
+                         d'approche ou conclure avec ce qui est déjà connu."
+                    )));
+                }
+
+                // Un avertissement est ajouté au résultat dès la deuxième répétition (voir execute).
+                let warn = (strict && occurs >= 2) || stale >= FUZZY_STOP - 1;
+                let result = self.execute(message_id, call, valid, warn).await?;
+                recent.push_back(Recent { tool: name, args, result });
                 while recent.len() > LOOP_WINDOW {
                     recent.pop_front();
                 }
-                // Boucle : les appels récents se réduisent à un seul qui se répète, ou à
-                // un va-et-vient entre deux commandes une fois la fenêtre assez remplie.
-                // Trois appels distincts qui alternent (éditer, construire, tester) non.
-                let occurs = recent.iter().filter(|k| **k == key).count();
-                let distinct = recent.iter().collect::<HashSet<_>>().len();
-                let looping = distinct == 1 || (distinct == 2 && recent.len() >= 4);
-                if looping && occurs >= MAX_REPEATS {
-                    return Err(AppError::msg(format!(
-                        "Agent arrêté : il répète {} sans progresser. Reformuler la demande ou \
-                         préciser l'étape suivante.",
-                        call.name
-                    )));
-                }
-                // `repeats` > 1 fait ajouter un avertissement au résultat (voir execute).
-                let repeats = if looping { occurs } else { 1 };
-                self.execute(message_id, call, valid, repeats).await?;
             }
         }
         Err(AppError::msg(format!(
@@ -356,8 +416,8 @@ impl Turn<'_> {
         message_id: i64,
         call: ToolCall,
         valid: std::result::Result<(), String>,
-        repeats: usize,
-    ) -> Result<()> {
+        warn: bool,
+    ) -> Result<String> {
         let summary = summarize(&call);
         self.activity(&summary);
         let operation = self.agent.db.start_operation(self.id, message_id, &call, &summary)?;
@@ -391,7 +451,9 @@ impl Turn<'_> {
         };
         // Un résultat ne doit pas occuper plus d'un quart du contexte environ.
         result = truncate_middle(&result, (self.settings.context_size as usize * 3) / 4);
-        if repeats >= 2 {
+        // Gardé pour comparer aux appels suivants, sans l'avertissement qu'on ajoute nous-mêmes.
+        let stored = result.clone();
+        if warn {
             result.push_str(
                 "\n\nAttention : ce même appel vient d'être fait et a donné le même résultat. Ne pas le refaire : \
                  changer complètement d'approche, ou conclure avec ce qui est déjà connu.",
@@ -406,7 +468,7 @@ impl Turn<'_> {
         if status == OpStatus::Cancelled || self.cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
-        Ok(())
+        Ok(stored)
     }
 }
 
