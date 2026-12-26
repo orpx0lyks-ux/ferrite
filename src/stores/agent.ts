@@ -20,7 +20,7 @@ interface AgentStore {
   reasoning: string;
   activity: string;
   running: boolean;
-  usage: { used: number; size: number } | null;
+  usage: { used: number; size: number; prompt: number } | null;
   /** Programmes lancés par l'agent dans cette session. */
   processes: ProcessInfo[];
   input: string;
@@ -55,15 +55,17 @@ const upsert = <T extends { id: string | number }>(list: T[], item: T): T[] => {
   return i < 0 ? [...list, item] : list.with(i, item);
 };
 
-/** Au-delà de ce taux de remplissage du contexte, on compacte seul en fin de tour.
- *  (La boucle de l'agent compacte aussi d'elle-même en plein tour au même seuil.) */
-const AUTO_COMPACT_AT = 0.98;
+/** Au-delà de ce taux de remplissage, on compacte seul en fin de tour. On mesure l'ENTRÉE
+ *  (jetons du prompt) seule, pas entrée+sortie : l'entrée est plafonnée sous le contexte, donc
+ *  le total ne monte jamais jusqu'à 0,98 et le seuil resterait inatteignable. Même seuil que la
+ *  boucle de l'agent, qui compacte aussi d'elle-même en plein tour. */
+const AUTO_COMPACT_AT = 0.8;
 
 /** Compacte automatiquement quand le contexte est presque plein, après une réponse réussie. */
 function autoCompact(store: AgentStore) {
   const { usage, running, messages, compact } = store;
   if (!usage || running || usage.size === 0) return;
-  if (usage.used / usage.size < AUTO_COMPACT_AT) return;
+  if (usage.prompt / usage.size < AUTO_COMPACT_AT) return;
   // Assez d'échanges pour qu'un résumé ait du sens (le backend refuse en deçà).
   if (messages.filter((m) => m.role === "user" || m.role === "assistant").length < 3) return;
   // Compactage déclenché seul : une fois terminé, reprendre la tâche automatiquement.
@@ -162,7 +164,7 @@ export const useAgent = create<AgentStore>()((set, get) => ({
         set({ processes: e.list });
         break;
       case "usage":
-        set({ usage: { used: e.prompt_tokens + e.completion_tokens, size: e.context_size } });
+        set({ usage: { used: e.prompt_tokens + e.completion_tokens, prompt: e.prompt_tokens, size: e.context_size } });
         break;
       case "finished":
         set({ running: false, activity: "", content: "", reasoning: "", approvals: [], outputs: {} });

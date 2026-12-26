@@ -35,9 +35,13 @@ const FUZZY_STOP: usize = 4;
 /// la place pour générer (certains « réfléchissent » longuement avant de répondre) ; on ne
 /// borne que le texte gardé, afin qu'un résumé verbeux ne regonfle pas le contexte.
 const RESUME_MAX_CHARS: usize = 6000;
-/// Au-delà de ce taux de remplissage du contexte, l'agent compacte en plein tour puis
-/// poursuit la tâche de lui-même, sans que l'utilisateur ait à relancer.
-const AUTO_COMPACT_AT: f64 = 0.98;
+/// Au-delà de ce taux de remplissage, l'agent compacte en plein tour puis poursuit la tâche
+/// de lui-même, sans que l'utilisateur ait à relancer. On mesure l'ENTRÉE (jetons du prompt)
+/// seule, pas entrée+sortie : comme `context::build` plafonne déjà l'entrée à
+/// `contexte − réponse_max`, le total ne monte jamais jusqu'à 0,98 et le seuil resterait
+/// inatteignable. On déclenche donc tôt, avant que le prompt n'approche la limite dure du
+/// serveur (au-delà, le serveur rejette la requête et le tour plante).
+const AUTO_COMPACT_AT: f64 = 0.80;
 
 /// Un appel exécuté, gardé pour repérer une répétition même approximative.
 struct Recent {
@@ -391,9 +395,11 @@ impl Turn<'_> {
         let mut recent: VecDeque<Recent> = VecDeque::new();
         for _ in 0..self.settings.max_steps {
             let done = self.ask(&client).await?;
-            // Remplissage du contexte rapporté par le serveur pour cet appel.
-            let used = done.prompt_tokens.unwrap_or(0) as u64 + done.completion_tokens.unwrap_or(0) as u64;
-            let fill = used as f64 / self.settings.context_size.max(1) as f64;
+            // Taux de remplissage de l'ENTRÉE rapporté par le serveur : c'est lui qui grossit
+            // d'un tour à l'autre et finit par déborder la fenêtre. La sortie est volatile et
+            // repart de zéro à chaque appel, donc on ne la compte pas ici.
+            let prompt = done.prompt_tokens.unwrap_or(0) as u64;
+            let fill = prompt as f64 / self.settings.context_size.max(1) as f64;
             let cancelled = self.cancel.is_cancelled();
 
             let (mut text, mut raw) = (done.content, done.tool_calls);
@@ -533,6 +539,9 @@ impl Turn<'_> {
     async fn ask(&self, client: &ChatClient) -> Result<Completion> {
         let s = &self.settings;
         let history = self.agent.db.messages(self.id)?;
+        // Facteur de resserrement : 1.0 au départ, réduit si le serveur juge la requête trop
+        // grande malgré notre budget. Évite que le tour plante sur un dépassement de contexte.
+        let mut squeeze = 1.0f64;
         loop {
             let native = match s.tool_mode {
                 ToolMode::Native => true,
@@ -541,7 +550,12 @@ impl Turn<'_> {
             };
             let tools = &tool_calling::definitions_for(!self.mcp.is_empty());
             let mut system = prompts::system_prompt(&self.sandbox, s, &self.mcp);
-            let mut budget = (s.context_size - s.max_tokens) as usize;
+            // Budget d'entrée = contexte − plafond de réponse, moins une marge de sûreté :
+            // l'estimation en caractères sous-compte les vrais jetons (accents, symboles,
+            // JSON), et sans marge la requête réelle peut dépasser la limite dure du serveur.
+            let mut budget = s.context_size.saturating_sub(s.max_tokens) as usize;
+            budget = budget.saturating_sub(s.context_size as usize / 8);
+            budget = ((budget as f64) * squeeze).max(1024.0) as usize;
             if native {
                 budget = budget.saturating_sub(context::estimate_tokens(&tools.to_string()));
             } else {
@@ -574,6 +588,13 @@ impl Turn<'_> {
                         "Le serveur refuse les appels d'outils natifs ({e}). Choisir le mode « Automatique » ou \
                          démarrer llama-server avec --jinja."
                     )));
+                }
+                // Le serveur juge la requête trop grande pour sa fenêtre : on resserre le budget
+                // et on réessaie, au lieu de laisser le tour planter. La boucle poursuivra ensuite
+                // avec un contexte compacté.
+                Err(ChatError::Other(e)) if is_context_overflow(&e.to_string()) && squeeze > 0.4 => {
+                    squeeze *= 0.7;
+                    self.activity("Contexte trop plein : réduction puis nouvel essai…");
                 }
                 Err(ChatError::Other(e)) => return Err(e),
             }
@@ -709,6 +730,15 @@ pub fn truncate_middle(s: &str, max: usize) -> String {
     let head: String = s.chars().take(max / 3).collect();
     let tail: String = s.chars().skip(n - max * 2 / 3).collect();
     format!("{head}\n[… {} caractères retirés …]\n{tail}", n - max)
+}
+
+/// Vrai si le message d'erreur du serveur signale un dépassement de la fenêtre de contexte.
+/// Couvre les formulations de llama-server (« exceeds the available context size », « n_ctx »)
+/// et les variantes OpenAI (« context length », « maximum context »).
+fn is_context_overflow(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    m.contains("n_ctx")
+        || (m.contains("context") && (m.contains("exceed") || m.contains("length") || m.contains("maximum")))
 }
 
 /// Transcription en texte de la conversation à résumer, bornée au budget de contexte.
