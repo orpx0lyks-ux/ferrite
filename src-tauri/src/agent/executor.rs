@@ -270,7 +270,12 @@ impl Agent {
         let mut s = settings.clone();
         s.max_tokens = settings.max_tokens.min(RESUME_MAX_TOKENS);
         let client = ChatClient::new(&s.base_url)?;
-        let budget = s.context_size.saturating_sub(s.max_tokens) as usize;
+        // Budget d'ENTRÉE prudent : ne réserver que la taille du résumé remplirait presque toute
+        // la fenêtre et ne laisserait aucune place pour générer — le modèle renvoie alors du vide
+        // (« Le modèle n'a pas renvoyé de résumé »). On garde au moins un quart du contexte libre
+        // pour la réponse et la marge d'estimation.
+        let reserve = settings.max_tokens.max(s.context_size / 4);
+        let budget = s.context_size.saturating_sub(reserve) as usize;
         let transcript = render_transcript(convo, budget);
         let system = "Tu résumes une conversation de travail entre un développeur et un agent de \
             codage, pour qu'on puisse poursuivre sans conserver tout l'historique. Résume en \
