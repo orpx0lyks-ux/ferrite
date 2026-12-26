@@ -1,6 +1,6 @@
 [package]
 name = "ferrite"
-version = "0.4.11"
+version = "0.4.12"
 description = "IDE agentique local pour Windows"
 edition = "2024"
 rust-version = "1.94"

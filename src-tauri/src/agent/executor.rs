@@ -562,8 +562,12 @@ impl Turn<'_> {
             }
             Err(ToolError::Cancelled) => (OpStatus::Cancelled, "Action annulée par l'utilisateur.".into()),
         };
-        // Un résultat ne doit pas occuper plus d'un quart du contexte environ.
-        result = truncate_middle(&result, (self.settings.context_size as usize * 3) / 4);
+        // Un résultat ne doit pas occuper trop de contexte. À un quart (ancien réglage),
+        // trois ou quatre lectures suffisaient à saturer la fenêtre et compacter ne tenait
+        // pas : on plafonne bien plus bas (~un huitième, borné), quitte à ce que l'agent
+        // relise une plage précise si besoin.
+        let cap_resultat = ((self.settings.context_size as usize * 3) / 8).min(8000);
+        result = truncate_middle(&result, cap_resultat);
         // Gardé pour comparer aux appels suivants, sans l'avertissement qu'on ajoute nous-mêmes.
         let stored = result.clone();
         if warn {
