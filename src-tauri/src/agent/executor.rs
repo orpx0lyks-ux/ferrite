@@ -31,6 +31,9 @@ const MAX_REPEATS: usize = 3;
 const SIM: f64 = 0.8;
 /// Appels récents du même type, aux arguments et résultats semblables, avant l'arrêt.
 const FUZZY_STOP: usize = 4;
+/// Taille maximale du résumé de compactage : volontairement bas, pour que compacter
+/// libère vraiment du contexte au lieu de le remplir d'un résumé géant.
+const RESUME_MAX_TOKENS: u32 = 1500;
 
 /// Un appel exécuté, gardé pour repérer une répétition même approximative.
 struct Recent {
@@ -262,20 +265,24 @@ impl Agent {
             }
         }
         activity("Compactage de la conversation…");
-        let client = ChatClient::new(&settings.base_url)?;
-        let budget = settings.context_size.saturating_sub(settings.max_tokens) as usize;
+        // Le résumé doit rester court, sinon le compactage ne libère pas assez de contexte et
+        // l'on replafonne presque aussitôt. On borne sa longueur bien en deçà de `max_tokens`.
+        let mut s = settings.clone();
+        s.max_tokens = settings.max_tokens.min(RESUME_MAX_TOKENS);
+        let client = ChatClient::new(&s.base_url)?;
+        let budget = s.context_size.saturating_sub(s.max_tokens) as usize;
         let transcript = render_transcript(convo, budget);
         let system = "Tu résumes une conversation de travail entre un développeur et un agent de \
             codage, pour qu'on puisse poursuivre sans conserver tout l'historique. Résume en \
-            français, de façon dense et factuelle, sans rien inventer.";
+            français, de façon dense et factuelle, sans rien inventer. Vise 400 mots au maximum.";
         let user = format!(
-            "Voici la conversation à résumer. Produis un résumé structuré et concis couvrant : \
-             l'objectif en cours, les décisions prises, les fichiers et fonctions touchés, l'état \
-             actuel, les prochaines étapes et les points en suspens. Pas de formule d'introduction.\
-             \n\n---\n{transcript}"
+            "Voici la conversation à résumer. Produis un résumé structuré et concis (400 mots max) \
+             couvrant : l'objectif en cours, les décisions prises, les fichiers et fonctions \
+             touchés, l'état actuel, les prochaines étapes et les points en suspens. Pas de \
+             formule d'introduction.\n\n---\n{transcript}"
         );
         let messages = vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": user})];
-        let done = match client.chat(settings, messages, None, cancel, |_| {}).await {
+        let done = match client.chat(&s, messages, None, cancel, |_| {}).await {
             Ok(c) => c,
             Err(ChatError::Other(e)) => return Err(e),
             Err(ChatError::ToolsUnsupported(e)) => return Err(AppError::msg(e)),

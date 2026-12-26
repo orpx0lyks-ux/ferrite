@@ -2,7 +2,7 @@
   "name": "ferrite-agent",
   "displayName": "Ferrite Agent",
   "description": "L'agent local de Ferrite dans VS Code : modèle servi par llama.cpp, mêmes outils et mêmes autorisations.",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "publisher": "orpx0lyks-ux",
   "repository": {
     "type": "git",
