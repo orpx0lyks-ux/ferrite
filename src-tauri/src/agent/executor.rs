@@ -31,9 +31,10 @@ const MAX_REPEATS: usize = 3;
 const SIM: f64 = 0.8;
 /// Appels récents du même type, aux arguments et résultats semblables, avant l'arrêt.
 const FUZZY_STOP: usize = 4;
-/// Taille maximale du résumé de compactage : volontairement bas, pour que compacter
-/// libère vraiment du contexte au lieu de le remplir d'un résumé géant.
-const RESUME_MAX_TOKENS: u32 = 1500;
+/// Longueur maximale (caractères) CONSERVÉE pour le résumé de compactage. Le modèle a toute
+/// la place pour générer (certains « réfléchissent » longuement avant de répondre) ; on ne
+/// borne que le texte gardé, afin qu'un résumé verbeux ne regonfle pas le contexte.
+const RESUME_MAX_CHARS: usize = 6000;
 /// Au-delà de ce taux de remplissage du contexte, l'agent compacte en plein tour puis
 /// poursuit la tâche de lui-même, sans que l'utilisateur ait à relancer.
 const AUTO_COMPACT_AT: f64 = 0.98;
@@ -281,16 +282,15 @@ impl Agent {
         cancel: &CancellationToken,
         convo: &[crate::sessions::Message],
     ) -> Result<String> {
-        // Le résumé doit rester court, sinon le compactage ne libère pas assez de contexte et
-        // l'on replafonne presque aussitôt. On borne sa longueur bien en deçà de `max_tokens`.
-        let mut s = settings.clone();
-        s.max_tokens = settings.max_tokens.min(RESUME_MAX_TOKENS);
+        // Ne PAS réduire le plafond de réponse : ce modèle « réfléchit » avant de répondre, et un
+        // plafond trop bas épuise tout le budget en réflexion sans jamais produire le résumé
+        // (contenu vide → « Le modèle n'a pas renvoyé de résumé »). On garde le plafond normal ;
+        // seul le CONTENU est conservé (jamais la réflexion), borné plus bas.
+        let s = settings.clone();
         let client = ChatClient::new(&s.base_url)?;
-        // Budget d'ENTRÉE prudent : ne réserver que la taille du résumé remplirait presque toute
-        // la fenêtre et ne laisserait aucune place pour générer — le modèle renvoie alors du vide
-        // (« Le modèle n'a pas renvoyé de résumé »). On garde au moins un quart du contexte libre
-        // pour la réponse et la marge d'estimation.
-        let reserve = settings.max_tokens.max(s.context_size / 4);
+        // Budget d'ENTRÉE prudent : garder au moins un quart du contexte libre pour la réponse
+        // (réflexion comprise) et la marge d'estimation, sinon la requête déborde la fenêtre.
+        let reserve = s.max_tokens.max(s.context_size / 4);
         let budget = s.context_size.saturating_sub(reserve) as usize;
         let transcript = render_transcript(convo, budget);
         let system = "Tu résumes une conversation de travail entre un développeur et un agent de \
@@ -315,7 +315,8 @@ impl Agent {
         if resume.is_empty() {
             return Err(AppError::msg("Le modèle n'a pas renvoyé de résumé. Réessayer."));
         }
-        Ok(resume.to_string())
+        // Borne de sécurité : un résumé verbeux ne doit pas regonfler le contexte.
+        Ok(truncate_middle(resume, RESUME_MAX_CHARS))
     }
 
     /// Enregistre le résumé comme frontière de compactage et fait retomber le compteur de contexte.
