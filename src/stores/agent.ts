@@ -47,13 +47,17 @@ const empty = {
 /** Événements reçus pendant le chargement de la session. */
 let queued: AgentEvent[] = [];
 
+/** Vrai quand le dernier compactage a été déclenché seul : à sa fin, relancer la tâche. */
+let resumeAfterCompact = false;
+
 const upsert = <T extends { id: string | number }>(list: T[], item: T): T[] => {
   const i = list.findIndex((x) => x.id === item.id);
   return i < 0 ? [...list, item] : list.with(i, item);
 };
 
-/** Au-delà de ce taux de remplissage du contexte, on compacte seul en fin de tour. */
-const AUTO_COMPACT_AT = 0.85;
+/** Au-delà de ce taux de remplissage du contexte, on compacte seul en fin de tour.
+ *  (La boucle de l'agent compacte aussi d'elle-même en plein tour au même seuil.) */
+const AUTO_COMPACT_AT = 0.98;
 
 /** Compacte automatiquement quand le contexte est presque plein, après une réponse réussie. */
 function autoCompact(store: AgentStore) {
@@ -62,6 +66,8 @@ function autoCompact(store: AgentStore) {
   if (usage.used / usage.size < AUTO_COMPACT_AT) return;
   // Assez d'échanges pour qu'un résumé ait du sens (le backend refuse en deçà).
   if (messages.filter((m) => m.role === "user" || m.role === "assistant").length < 3) return;
+  // Compactage déclenché seul : une fois terminé, reprendre la tâche automatiquement.
+  resumeAfterCompact = true;
   void compact();
 }
 
@@ -72,6 +78,7 @@ export const useAgent = create<AgentStore>()((set, get) => ({
 
   begin: (sessionId) => {
     queued = [];
+    resumeAfterCompact = false;
     set((s) => {
       const background = { ...s.background };
       // La session quittée continue de travailler en arrière-plan.
@@ -160,8 +167,19 @@ export const useAgent = create<AgentStore>()((set, get) => ({
       case "finished":
         set({ running: false, activity: "", content: "", reasoning: "", approvals: [], outputs: {} });
         void useApp.getState().refreshSessions();
-        // Contexte presque plein après une réponse réussie : compacter sans attendre.
-        if (e.status === "done") autoCompact(get());
+        if (e.status === "done") {
+          if (resumeAfterCompact) {
+            // Le compactage automatique vient de finir : relancer la tâche en cours.
+            resumeAfterCompact = false;
+            void get().send("Continue la tâche en cours.");
+          } else {
+            // Contexte presque plein après une réponse réussie : compacter sans attendre.
+            autoCompact(get());
+          }
+        } else {
+          // Compactage échoué ou interrompu : ne pas relancer ensuite par erreur.
+          resumeAfterCompact = false;
+        }
         break;
     }
   },

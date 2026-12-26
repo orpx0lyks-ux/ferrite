@@ -34,6 +34,9 @@ const FUZZY_STOP: usize = 4;
 /// Taille maximale du résumé de compactage : volontairement bas, pour que compacter
 /// libère vraiment du contexte au lieu de le remplir d'un résumé géant.
 const RESUME_MAX_TOKENS: u32 = 1500;
+/// Au-delà de ce taux de remplissage du contexte, l'agent compacte en plein tour puis
+/// poursuit la tâche de lui-même, sans que l'utilisateur ait à relancer.
+const AUTO_COMPACT_AT: f64 = 0.98;
 
 /// Un appel exécuté, gardé pour repérer une répétition même approximative.
 struct Recent {
@@ -265,6 +268,19 @@ impl Agent {
             }
         }
         activity("Compactage de la conversation…");
+        let resume = self.generate_summary(settings, cancel, convo).await?;
+        self.store_summary(id, &resume, settings.context_size)?;
+        Ok(())
+    }
+
+    /// Produit le résumé de compactage à partir des messages donnés. Volontairement court,
+    /// avec assez de marge de contexte pour que le modèle ait la place de l'écrire.
+    async fn generate_summary(
+        &self,
+        settings: &AiSettings,
+        cancel: &CancellationToken,
+        convo: &[crate::sessions::Message],
+    ) -> Result<String> {
         // Le résumé doit rester court, sinon le compactage ne libère pas assez de contexte et
         // l'on replafonne presque aussitôt. On borne sa longueur bien en deçà de `max_tokens`.
         let mut s = settings.clone();
@@ -299,12 +315,17 @@ impl Agent {
         if resume.is_empty() {
             return Err(AppError::msg("Le modèle n'a pas renvoyé de résumé. Réessayer."));
         }
+        Ok(resume.to_string())
+    }
+
+    /// Enregistre le résumé comme frontière de compactage et fait retomber le compteur de contexte.
+    fn store_summary(&self, id: &str, resume: &str, context_size: u32) -> Result<()> {
         let message = self.db.add_message(id, Role::Summary, resume, "", &[], None)?;
         self.sink.emit(id, AgentEvent::Message { message });
         self.notice(id, "Conversation compactée : le contexte repart de ce résumé.");
         // Le compteur de contexte retombe aussitôt, sans attendre le prochain tour.
         let used = context::estimate_tokens(resume) as u64 + 256;
-        self.sink.emit(id, AgentEvent::Usage { prompt_tokens: used, completion_tokens: 0, context_size: settings.context_size });
+        self.sink.emit(id, AgentEvent::Usage { prompt_tokens: used, completion_tokens: 0, context_size });
         Ok(())
     }
 }
@@ -369,6 +390,9 @@ impl Turn<'_> {
         let mut recent: VecDeque<Recent> = VecDeque::new();
         for _ in 0..self.settings.max_steps {
             let done = self.ask(&client).await?;
+            // Remplissage du contexte rapporté par le serveur pour cet appel.
+            let used = done.prompt_tokens.unwrap_or(0) as u64 + done.completion_tokens.unwrap_or(0) as u64;
+            let fill = used as f64 / self.settings.context_size.max(1) as f64;
             let cancelled = self.cancel.is_cancelled();
 
             let (mut text, mut raw) = (done.content, done.tool_calls);
@@ -471,11 +495,37 @@ impl Turn<'_> {
                     recent.pop_front();
                 }
             }
+
+            // Contexte presque plein : compacter en place, puis laisser la boucle poursuivre
+            // la tâche d'elle-même, sans que l'utilisateur ait à relancer.
+            if fill >= AUTO_COMPACT_AT {
+                self.compact_inline().await?;
+            }
         }
         Err(AppError::msg(format!(
             "Limite de {} étapes atteinte. Envoyer « continue » pour poursuivre.",
             self.settings.max_steps
         )))
+    }
+
+    /// Compacte la conversation en plein tour, puis laisse la boucle poursuivre la tâche.
+    /// Le prochain `ask` relira l'historique et ne renverra au modèle que le nouveau résumé.
+    async fn compact_inline(&self) -> Result<()> {
+        let history = self.agent.db.messages(self.id)?;
+        let start = history.iter().rposition(|m| m.role == Role::Summary).map_or(0, |i| i + 1);
+        let echanges = history[start..]
+            .iter()
+            .filter(|m| matches!(m.role, Role::User | Role::Assistant))
+            .count();
+        // Pas assez de nouveaux échanges pour qu'un résumé ait du sens — évite aussi de
+        // recompacter en boucle juste après un résumé.
+        if echanges < 2 {
+            return Ok(());
+        }
+        self.activity("Compactage automatique du contexte…");
+        let resume = self.agent.generate_summary(&self.settings, &self.cancel, &history[start..]).await?;
+        self.agent.store_summary(self.id, &resume, self.settings.context_size)?;
+        Ok(())
     }
 
     /// Interroge le modèle, en basculant sur les outils décrits en texte si nécessaire.
