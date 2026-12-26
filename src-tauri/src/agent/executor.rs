@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::operations::{ToolContext, ToolError};
@@ -197,6 +198,102 @@ impl Agent {
         if let Ok(message) = self.db.add_message(session, Role::Notice, text, "", &[], None) {
             self.sink.emit(session, AgentEvent::Message { message });
         }
+    }
+
+    /// Résume la conversation et pose une frontière de compactage : les tours suivants
+    /// ne renvoient au modèle que ce résumé, et le compteur de contexte retombe.
+    pub fn compact(self: &Arc<Self>, session_id: &str) -> Result<()> {
+        let session = self.db.session(session_id)?;
+        let settings = self.db.effective_ai_settings(&session)?;
+        let history = self.db.messages(session_id)?;
+        let start = history.iter().rposition(|m| m.role == Role::Summary).map_or(0, |i| i + 1);
+        let echanges = history[start..].iter().filter(|m| matches!(m.role, Role::User | Role::Assistant)).count();
+        if echanges < 2 {
+            return Err(AppError::msg("Rien à compacter : pas assez d'échanges depuis le dernier résumé."));
+        }
+        let cancel = CancellationToken::new();
+        let live = Arc::new(Mutex::new(Snapshot { running: true, ..Default::default() }));
+        {
+            let mut runs = lock(&self.runs);
+            if runs.contains_key(session_id) {
+                return Err(AppError::msg("L'agent travaille déjà dans cette session"));
+            }
+            runs.insert(session_id.into(), Run { cancel: cancel.clone(), live: live.clone() });
+        }
+        let (agent, id) = (self.clone(), session_id.to_string());
+        let guard = RunGuard { agent: agent.clone(), session: id.clone(), status: "error" };
+        self.db.set_session_status(session_id, "running")?;
+        tokio::spawn(async move {
+            let mut guard = guard;
+            guard.status = match agent.run_compaction(&id, &settings, &cancel, &live, &history[start..]).await {
+                Ok(()) => "done",
+                Err(AppError::Cancelled) => "interrupted",
+                Err(e) => {
+                    agent.notice(&id, &e.to_string());
+                    "error"
+                }
+            };
+        });
+        Ok(())
+    }
+
+    async fn run_compaction(
+        self: &Arc<Self>,
+        id: &str,
+        settings: &AiSettings,
+        cancel: &CancellationToken,
+        live: &Arc<Mutex<Snapshot>>,
+        convo: &[crate::sessions::Message],
+    ) -> Result<()> {
+        let activity = |label: &str| {
+            lock(live).activity = label.into();
+            self.sink.emit(id, AgentEvent::Activity { label: label.into() });
+        };
+        // Charger le modèle choisi pour cette conversation, comme pour un tour normal.
+        if let Some(server) = self.model_server.get() {
+            let mut app = self.db.settings()?;
+            app.ai = settings.clone();
+            if server.needs_switch(&app) {
+                activity(&format!("Chargement de {}…", settings.model));
+            }
+            tokio::select! {
+                r = server.use_model(id, &app) => r.map_err(AppError::Msg)?,
+                _ = cancel.cancelled() => return Err(AppError::Cancelled),
+            }
+        }
+        activity("Compactage de la conversation…");
+        let client = ChatClient::new(&settings.base_url)?;
+        let budget = settings.context_size.saturating_sub(settings.max_tokens) as usize;
+        let transcript = render_transcript(convo, budget);
+        let system = "Tu résumes une conversation de travail entre un développeur et un agent de \
+            codage, pour qu'on puisse poursuivre sans conserver tout l'historique. Résume en \
+            français, de façon dense et factuelle, sans rien inventer.";
+        let user = format!(
+            "Voici la conversation à résumer. Produis un résumé structuré et concis couvrant : \
+             l'objectif en cours, les décisions prises, les fichiers et fonctions touchés, l'état \
+             actuel, les prochaines étapes et les points en suspens. Pas de formule d'introduction.\
+             \n\n---\n{transcript}"
+        );
+        let messages = vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": user})];
+        let done = match client.chat(settings, messages, None, cancel, |_| {}).await {
+            Ok(c) => c,
+            Err(ChatError::Other(e)) => return Err(e),
+            Err(ChatError::ToolsUnsupported(e)) => return Err(AppError::msg(e)),
+        };
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        let resume = done.content.trim();
+        if resume.is_empty() {
+            return Err(AppError::msg("Le modèle n'a pas renvoyé de résumé. Réessayer."));
+        }
+        let message = self.db.add_message(id, Role::Summary, resume, "", &[], None)?;
+        self.sink.emit(id, AgentEvent::Message { message });
+        self.notice(id, "Conversation compactée : le contexte repart de ce résumé.");
+        // Le compteur de contexte retombe aussitôt, sans attendre le prochain tour.
+        let used = context::estimate_tokens(resume) as u64 + 256;
+        self.sink.emit(id, AgentEvent::Usage { prompt_tokens: used, completion_tokens: 0, context_size: settings.context_size });
+        Ok(())
     }
 }
 
@@ -545,6 +642,37 @@ pub fn truncate_middle(s: &str, max: usize) -> String {
     let head: String = s.chars().take(max / 3).collect();
     let tail: String = s.chars().skip(n - max * 2 / 3).collect();
     format!("{head}\n[… {} caractères retirés …]\n{tail}", n - max)
+}
+
+/// Transcription en texte de la conversation à résumer, bornée au budget de contexte.
+fn render_transcript(convo: &[crate::sessions::Message], budget_tokens: usize) -> String {
+    let mut out = String::new();
+    for m in convo {
+        let (label, body) = match m.role {
+            Role::User => ("Utilisateur", m.content.clone()),
+            Role::Assistant => {
+                let mut b = m.content.clone();
+                for c in &m.tool_calls {
+                    b.push_str(&format!("\n[appel {} {}]", c.name, c.arguments));
+                }
+                ("Agent", b)
+            }
+            Role::Tool => ("Résultat d'outil", truncate_middle(&m.content, 600)),
+            _ => continue,
+        };
+        if body.trim().is_empty() {
+            continue;
+        }
+        out.push_str(&format!("\n## {label}\n{}\n", body.trim()));
+    }
+    // Trop long : garder la fin, le plus récent et le plus utile pour poursuivre.
+    let max = budget_tokens.saturating_mul(3);
+    let n = out.chars().count();
+    if max > 0 && n > max {
+        let tail: String = out.chars().skip(n - max).collect();
+        out = format!("[… début de la conversation omis …]\n{tail}");
+    }
+    out
 }
 
 /// Libellé court d'un appel, affiché dans le journal.

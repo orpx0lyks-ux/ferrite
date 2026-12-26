@@ -220,6 +220,11 @@ pub async fn agent_send(st: St<'_>, session: String, text: String) -> Result<()>
     st.agent.send(&session, &text)
 }
 
+#[tauri::command]
+pub async fn agent_compact(st: St<'_>, session: String) -> Result<()> {
+    st.agent.compact(&session)
+}
+
 #[tauri::command(async)]
 pub fn agent_stop(st: St, session: String) {
     st.agent.stop(&session)

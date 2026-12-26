@@ -44,6 +44,7 @@ export const api = {
   references: (session: string, symbol: string) => invoke<SearchMatch[]>("code_references", { session, symbol }),
 
   send: (session: string, text: string) => invoke<void>("agent_send", { session, text }),
+  compact: (session: string) => invoke<void>("agent_compact", { session }),
   stop: (session: string) => invoke<void>("agent_stop", { session }),
   decide: (id: string, decision: Decision) => invoke<void>("agent_decide", { id, decision }),
   processes: (session: string) => invoke<ProcessInfo[]>("agent_processes", { session }),

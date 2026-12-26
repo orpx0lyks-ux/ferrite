@@ -32,6 +32,8 @@ interface AgentStore {
   receive: (id: string, e: AgentEvent) => void;
   setInput: (t: string) => void;
   send: (text: string) => Promise<boolean>;
+  /** Résume la conversation et repart du résumé (commande « /compact »). */
+  compact: () => Promise<boolean>;
   stop: () => Promise<void>;
   decide: (r: ApprovalRequest, d: Decision) => Promise<void>;
   review: (ids: string[], accept: boolean) => Promise<void>;
@@ -49,6 +51,19 @@ const upsert = <T extends { id: string | number }>(list: T[], item: T): T[] => {
   const i = list.findIndex((x) => x.id === item.id);
   return i < 0 ? [...list, item] : list.with(i, item);
 };
+
+/** Au-delà de ce taux de remplissage du contexte, on compacte seul en fin de tour. */
+const AUTO_COMPACT_AT = 0.85;
+
+/** Compacte automatiquement quand le contexte est presque plein, après une réponse réussie. */
+function autoCompact(store: AgentStore) {
+  const { usage, running, messages, compact } = store;
+  if (!usage || running || usage.size === 0) return;
+  if (usage.used / usage.size < AUTO_COMPACT_AT) return;
+  // Assez d'échanges pour qu'un résumé ait du sens (le backend refuse en deçà).
+  if (messages.filter((m) => m.role === "user" || m.role === "assistant").length < 3) return;
+  void compact();
+}
 
 export const useAgent = create<AgentStore>()((set, get) => ({
   sessionId: null,
@@ -145,6 +160,8 @@ export const useAgent = create<AgentStore>()((set, get) => ({
       case "finished":
         set({ running: false, activity: "", content: "", reasoning: "", approvals: [], outputs: {} });
         void useApp.getState().refreshSessions();
+        // Contexte presque plein après une réponse réussie : compacter sans attendre.
+        if (e.status === "done") autoCompact(get());
         break;
     }
   },
@@ -159,12 +176,31 @@ export const useAgent = create<AgentStore>()((set, get) => ({
     if (!sessionId || running || !text.trim()) return false;
     // Bloque un double envoi pendant l'éventuelle question ci-dessous.
     if (useApp.getState().dialog) return false;
+    // Commande « /compact » : résumer la conversation au lieu d'envoyer un message.
+    if (text.trim() === "/compact") return get().compact();
     // L'agent lit les fichiers sur le disque : lui transmettre l'état visible dans l'éditeur.
     if (!(await useEditor.getState().offerSaveAll())) return false;
     if (get().sessionId !== sessionId || get().running) return false;
     set({ running: true, activity: "Envoi…" });
     try {
       await api.send(sessionId, text);
+      get().setInput("");
+      void useApp.getState().refreshSessions();
+      return true;
+    } catch (e) {
+      set({ running: false, activity: "" });
+      report(e);
+      return false;
+    }
+  },
+
+  compact: async () => {
+    const { sessionId, running } = get();
+    if (!sessionId || running) return false;
+    if (useApp.getState().dialog) return false;
+    set({ running: true, activity: "Compactage…" });
+    try {
+      await api.compact(sessionId);
       get().setInput("");
       void useApp.getState().refreshSessions();
       return true;

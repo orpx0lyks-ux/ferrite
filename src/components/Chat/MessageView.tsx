@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, Ban, Blocks, Check, ChevronRight, CircleX, FilePen, FileSearch, GitBranch, Hourglass, LoaderCircle, SquareTerminal,
+  AlertTriangle, Ban, Blocks, Check, ChevronRight, CircleX, FilePen, FileSearch, GitBranch, Hourglass, Layers, LoaderCircle, SquareTerminal,
 } from "lucide-react";
 import { memo, useState } from "react";
 import { useAgent } from "../../stores/agent";
@@ -10,6 +10,14 @@ import { Markdown } from "../common/Markdown";
 export const MessageView = memo(({ message: m, operations }: { message: Message; operations?: Operation[] }) => {
   if (m.role === "notice") {
     return <div className="notice selectable"><AlertTriangle size={14} /> {m.content}</div>;
+  }
+  if (m.role === "summary") {
+    return (
+      <details className="summary-block selectable">
+        <summary><Layers size={14} /> Conversation compactée — résumé</summary>
+        <Markdown text={m.content} />
+      </details>
+    );
   }
   return (
     <div className={`message ${m.role}`}>

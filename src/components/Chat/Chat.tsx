@@ -88,7 +88,7 @@ export function Chat() {
 }
 
 function Composer() {
-  const { input, setInput, send, stop, running, usage } = useAgent();
+  const { input, setInput, send, compact, stop, running, usage } = useAgent();
   const app = useApp();
   const ai = effectiveAi(app);
   const [preview, setPreview] = useState(false);
@@ -178,9 +178,15 @@ function Composer() {
         <span className="grow" />
         <ModelPicker model={ai?.model ?? ""} disabled={running} />
         {usage && (
-          <span className={`usage ${percent > 80 ? "high" : ""}`} title={`Contexte : ${usage.used.toLocaleString("fr-FR")} jetons sur ${usage.size.toLocaleString("fr-FR")}`}>
+          <button
+            type="button"
+            className={`usage ${percent > 80 ? "high" : ""}`}
+            disabled={running}
+            title={`Contexte : ${usage.used.toLocaleString("fr-FR")} jetons sur ${usage.size.toLocaleString("fr-FR")}. Cliquer pour compacter la conversation (/compact).`}
+            onClick={() => void compact()}
+          >
             {percent} %
-          </span>
+          </button>
         )}
         {running ? (
           <button className="send stop" title="Arrêter" onClick={() => void stop()}><Square size={13} fill="currentColor" /></button>

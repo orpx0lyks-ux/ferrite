@@ -24,12 +24,27 @@ fn shorten(s: &mut String, keep: usize) {
 /// `native` : appels d'outils au format de l'API. Sinon, ils sont rendus en texte.
 /// `budget` : jetons disponibles pour l'ensemble, message système compris.
 pub fn build(system: &str, history: &[Message], budget: usize, native: bool) -> Vec<Value> {
+    // Compactage : repartir du dernier résumé. Tout ce qui le précède est condensé
+    // dans ce résumé, ajouté au message système ; seul ce qui suit est encore envoyé.
+    let mut system = system.to_string();
+    let history: &[Message] = match history.iter().rposition(|m| m.role == Role::Summary) {
+        Some(i) => {
+            system.push_str(
+                "\n\n[Résumé de la conversation précédente, pour la continuité ; \
+                 relire les fichiers avant de s'y fier]\n",
+            );
+            system.push_str(&history[i].content);
+            &history[i + 1..]
+        }
+        None => history,
+    };
     // Un groupe = un message et les résultats d'outils qui lui répondent ; il est
     // conservé ou retiré d'un bloc pour que la conversation reste valide.
     let mut groups: Vec<Vec<Message>> = Vec::new();
     for m in history {
         match m.role {
-            Role::Notice => {}
+            // Un résumé plus ancien a déjà été fondu dans le système ci-dessus.
+            Role::Notice | Role::Summary => {}
             Role::Tool => {
                 // Un résultat sans appel correspondant serait rejeté par le serveur.
                 if let Some(g) = groups.last_mut()
@@ -56,7 +71,7 @@ pub fn build(system: &str, history: &[Message], budget: usize, native: bool) -> 
         }
     }
 
-    let budget = budget.saturating_sub(estimate_tokens(system));
+    let budget = budget.saturating_sub(estimate_tokens(&system));
     let total = |g: &[Vec<Message>]| g.iter().flatten().map(cost).sum::<usize>();
 
     // 1. Alléger les anciens résultats, du plus vieux au plus récent.
@@ -99,7 +114,6 @@ pub fn build(system: &str, history: &[Message], budget: usize, native: bool) -> 
         shorten(&mut m.content, len / 2);
     }
 
-    let mut system = system.to_string();
     if dropped {
         system.push_str("\n\n[Des échanges intermédiaires ont été retirés. Relire les fichiers avant de s'y fier.]");
     }
@@ -216,5 +230,24 @@ mod tests {
             assert_eq!(v[1]["content"], "TACHE");
             assert_eq!(v.last().unwrap()["tool_call_id"], "c39");
         }
+    }
+
+    #[test]
+    fn summary_resets_context_to_what_follows() {
+        let h = [
+            msg(Role::User, "vieille demande", &[], None),
+            msg(Role::Assistant, "vieux travail", &[], None),
+            msg(Role::Summary, "RESUME: on en est la", &[], None),
+            msg(Role::User, "nouvelle demande", &[], None),
+        ];
+        let v = build("SYS", &h, 10_000, true);
+        assert_valid(&v);
+        // Le résumé est fondu dans le message système…
+        assert!(v[0]["content"].as_str().unwrap().contains("RESUME: on en est la"));
+        // …et rien d'avant le résumé n'est renvoyé : seul ce qui suit reste.
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1]["content"], "nouvelle demande");
+        let tout: String = v.iter().filter_map(|m| m["content"].as_str()).collect();
+        assert!(!tout.contains("vieux travail") && !tout.contains("vieille demande"));
     }
 }

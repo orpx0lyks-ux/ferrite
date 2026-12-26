@@ -146,6 +146,10 @@ textarea { resize: none; }
 .message.user { align-self: flex-end; max-width: 88%; background: var(--bg-raised); border: 1px solid var(--line); border-radius: 10px; padding: 8px 13px; }
 .notice { display: flex; gap: 8px; padding: 8px 12px; border: 1px solid #5c4a30; background: #2a251d; border-radius: var(--radius); color: var(--warn); overflow-wrap: anywhere; }
 .notice svg { flex: none; margin-top: 3px; }
+.summary-block { border: 1px solid var(--line); background: #20262e; border-radius: var(--radius); padding: 8px 12px; overflow-wrap: anywhere; }
+.summary-block > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; font-size: 12px; color: var(--text-3); }
+.summary-block[open] > summary { margin-bottom: 6px; }
+.summary-block svg { flex: none; }
 .activity { display: flex; align-items: center; gap: 9px; color: var(--text-2); }
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.4s infinite; }
 .to-bottom { position: sticky; bottom: 10px; display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; z-index: 2; margin: 0 14px 0 auto; background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: 50%; }
@@ -211,7 +215,9 @@ textarea { resize: none; }
 .composer-bar select { width: auto; border: 0; background: var(--bg-active); font-size: 12px; padding: 3px 6px; }
 .composer-bar .model-picker { max-width: 190px; text-overflow: ellipsis; color: var(--text-2); }
 .model { color: var(--text-3); font-size: 12px; text-align: right; }
-.usage { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.usage { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; background: none; border: 1px solid transparent; border-radius: var(--radius); padding: 2px 6px; cursor: pointer; }
+.usage:hover:not(:disabled) { border-color: var(--line); color: var(--text-2); }
+.usage:disabled { cursor: default; }
 .usage.high { color: var(--warn); }
 .send { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 7px; background: #b95f2f; color: #fff; }
 .send:hover:not(:disabled) { background: #c96b38; }

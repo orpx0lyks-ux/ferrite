@@ -25,7 +25,9 @@ macro_rules! text_enum {
 
 text_enum!(
     /// `Notice` : information affichée à l'utilisateur, jamais envoyée au modèle.
-    Role { User, Assistant, Tool, Notice }
+    /// `Summary` : résumé de compactage. Marque une frontière : l'historique qui le
+    /// précède n'est plus envoyé au modèle, seul ce résumé l'est à sa place.
+    Role { User, Assistant, Tool, Notice, Summary }
 );
 text_enum!(OpStatus { Waiting, Running, Done, Error, Rejected, Cancelled });
 text_enum!(ChangeKind { Create, Modify, Delete, Rename });

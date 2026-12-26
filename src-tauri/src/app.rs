@@ -42,7 +42,7 @@ pub fn run() {
         c::session_save_ui, c::session_save_settings,
         c::fs_list, c::fs_read, c::fs_save, c::fs_create, c::fs_rename, c::fs_delete, c::fs_search, c::fs_find,
         c::code_format, c::code_definitions, c::code_references,
-        c::agent_send, c::agent_stop, c::agent_decide, c::agent_processes, c::agent_process_stop, c::model_server_status, c::model_server_start, c::model_server_stop, c::model_catalog, c::model_download, c::model_download_cancel, c::change_diff, c::change_review,
+        c::agent_send, c::agent_compact, c::agent_stop, c::agent_decide, c::agent_processes, c::agent_process_stop, c::model_server_status, c::model_server_start, c::model_server_stop, c::model_catalog, c::model_download, c::model_download_cancel, c::change_diff, c::change_review,
         c::terminal_create, c::terminal_write, c::terminal_resize, c::terminal_close,
         c::browser_open, c::browser_action, c::browser_layout,
         c::git_status, c::git_init, c::git_file_diff, c::git_log, c::git_show, c::git_stage, c::git_commit,

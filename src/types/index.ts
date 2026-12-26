@@ -111,7 +111,7 @@ export interface ToolCall {
 
 export interface Message {
   id: number;
-  role: "user" | "assistant" | "tool" | "notice";
+  role: "user" | "assistant" | "tool" | "notice" | "summary";
   content: string;
   reasoning: string;
   tool_calls: ToolCall[];
