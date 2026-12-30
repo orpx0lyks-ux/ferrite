@@ -31,6 +31,10 @@ const MAX_REPEATS: usize = 3;
 const SIM: f64 = 0.8;
 /// Appels récents du même type, aux arguments et résultats semblables, avant l'arrêt.
 const FUZZY_STOP: usize = 4;
+/// Quand une boucle est détectée, on avertit le modèle et on le laisse repartir plutôt que
+/// d'arrêter le tour. Au-delà de ce nombre d'avertissements dans un même tour (le modèle
+/// boucle toujours malgré eux), on s'arrête pour de bon.
+const MAX_LOOP_NUDGES: u32 = 2;
 /// Longueur maximale (caractères) CONSERVÉE pour le résumé de compactage. Le modèle a toute
 /// la place pour générer (certains « réfléchissent » longuement avant de répondre) ; on ne
 /// borne que le texte gardé, afin qu'un résumé verbeux ne regonfle pas le contexte.
@@ -393,6 +397,8 @@ impl Turn<'_> {
         self.load_model().await?;
         let client = ChatClient::new(&self.settings.base_url)?;
         let mut recent: VecDeque<Recent> = VecDeque::new();
+        // Nombre d'avertissements « tu boucles » déjà donnés dans ce tour.
+        let mut nudges: u32 = 0;
         for _ in 0..self.settings.max_steps {
             let done = self.ask(&client).await?;
             // Taux de remplissage de l'ENTRÉE rapporté par le serveur : c'est lui qui grossit
@@ -450,6 +456,9 @@ impl Turn<'_> {
                 return Ok(());
             }
 
+            // Renseigné si un appel de ce message révèle une boucle : on sort alors de la
+            // boucle interne pour avertir le modèle (voir plus bas), sans exécuter la suite.
+            let mut looped: Option<String> = None;
             for (call, valid) in calls {
                 let (name, args) = (call.name.clone(), call.arguments.to_string());
                 let key = format!("{name} {args}");
@@ -463,10 +472,8 @@ impl Turn<'_> {
                 let window = recent.len() + 1;
                 let strict = keys.len() == 1 || (keys.len() == 2 && window >= 4);
                 if strict && occurs >= MAX_REPEATS {
-                    return Err(AppError::msg(format!(
-                        "Agent arrêté : il répète {name} sans progresser. Reformuler la demande ou \
-                         préciser l'étape suivante."
-                    )));
+                    looped = Some(format!("tu répètes {name} sans progresser"));
+                    break;
                 }
 
                 // Répétition approximative : le même type d'appel, aux arguments semblables,
@@ -488,10 +495,8 @@ impl Turn<'_> {
                     .max()
                     .unwrap_or(0);
                 if stale >= FUZZY_STOP {
-                    return Err(AppError::msg(format!(
-                        "Agent arrêté : il relance {name} sans rien obtenir de nouveau. Changer \
-                         d'approche ou conclure avec ce qui est déjà connu."
-                    )));
+                    looped = Some(format!("tu relances {name} sans rien obtenir de nouveau"));
+                    break;
                 }
 
                 // Un avertissement est ajouté au résultat dès la deuxième répétition (voir execute).
@@ -501,6 +506,28 @@ impl Turn<'_> {
                 while recent.len() > LOOP_WINDOW {
                     recent.pop_front();
                 }
+            }
+
+            // Boucle détectée : au lieu d'arrêter le tour, on prévient le modèle qu'il tourne en
+            // rond et on le laisse repartir (comme après un compactage). Après plusieurs
+            // avertissements sans effet, on s'arrête pour de bon afin de ne pas boucler sans fin.
+            if let Some(reason) = looped {
+                if nudges >= MAX_LOOP_NUDGES {
+                    return Err(AppError::msg(format!(
+                        "Agent arrêté : {reason}, malgré les avertissements. Reformuler la demande ou \
+                         préciser l'étape suivante."
+                    )));
+                }
+                nudges += 1;
+                recent.clear(); // fenêtre remise à zéro : on juge la suite, pas le passé.
+                let warning = format!(
+                    "[Intervention automatique] Attention : {reason}. Tu tournes en rond. Arrête cette \
+                     approche : change complètement de méthode (autre outil, autres arguments, autre \
+                     angle) ou conclus avec ce que tu sais déjà. Ne relance pas le même appel."
+                );
+                let m = self.agent.db.add_message(self.id, Role::User, &warning, "", &[], None)?;
+                self.emit(AgentEvent::Message { message: m });
+                continue;
             }
 
             // Contexte presque plein : compacter en place, puis laisser la boucle poursuivre
