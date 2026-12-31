@@ -8,6 +8,8 @@ import type { Message, Operation } from "../../types";
 import { Markdown } from "../common/Markdown";
 
 export const MessageView = memo(({ message: m, operations }: { message: Message; operations?: Operation[] }) => {
+  // Message envoyé pendant que l'agent travaillait, pas encore intégré au fil du modèle.
+  const pending = useAgent((s) => m.role === "user" && s.pending.includes(m.id));
   if (m.role === "notice") {
     return <div className="notice selectable"><AlertTriangle size={14} /> {m.content}</div>;
   }
@@ -20,9 +22,12 @@ export const MessageView = memo(({ message: m, operations }: { message: Message;
     );
   }
   return (
-    <div className={`message ${m.role}`}>
+    <div className={`message ${m.role} ${pending ? "pending" : ""}`}>
       {m.reasoning && <Reasoning text={m.reasoning} />}
       {m.content && <Markdown text={m.content} />}
+      {pending && (
+        <div className="pending-tag"><Hourglass size={12} /> En attente — pris en compte à la prochaine étape</div>
+      )}
       {operations && <div className="operations">{operations.map((o) => <OperationView key={o.id} op={o} />)}</div>}
     </div>
   );

@@ -144,6 +144,9 @@ textarea { resize: none; }
 .chat-empty p { max-width: 420px; margin: auto; }
 .message { animation: appear 0.18s; min-width: 0; }
 .message.user { align-self: flex-end; max-width: 88%; background: var(--bg-raised); border: 1px solid var(--line); border-radius: 10px; padding: 8px 13px; }
+.message.user.pending { border-style: dashed; border-color: var(--accent); opacity: 0.85; }
+.pending-tag { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; color: var(--accent); }
+.pending-tag svg { flex: none; }
 .notice { display: flex; gap: 8px; padding: 8px 12px; border: 1px solid #5c4a30; background: #2a251d; border-radius: var(--radius); color: var(--warn); overflow-wrap: anywhere; }
 .notice svg { flex: none; margin-top: 3px; }
 .summary-block { border: 1px solid var(--line); background: #20262e; border-radius: var(--radius); padding: 8px 12px; overflow-wrap: anywhere; }

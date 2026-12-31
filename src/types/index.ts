@@ -164,6 +164,8 @@ export interface Snapshot {
   reasoning: string;
   activity: string;
   approvals: ApprovalRequest[];
+  /** Messages envoyés pendant le travail de l'agent, pas encore intégrés. */
+  pending: number[];
 }
 
 /** Programme lancé en arrière-plan par l'agent. */
@@ -197,6 +199,7 @@ export type AgentEvent =
   | { type: "approval_resolved"; id: string }
   | { type: "change"; change: Change }
   | { type: "usage"; prompt_tokens: number; completion_tokens: number; context_size: number }
+  | { type: "pending"; ids: number[] }
   | { type: "processes"; list: ProcessInfo[] }
   | { type: "finished"; status: Session["status"] };
 

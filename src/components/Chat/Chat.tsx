@@ -188,10 +188,18 @@ function Composer() {
             {percent} %
           </button>
         )}
-        {running ? (
+        {running && (
           <button className="send stop" title="Arrêter" onClick={() => void stop()}><Square size={13} fill="currentColor" /></button>
-        ) : (
-          <button className="send" title="Envoyer (Entrée)" disabled={!input.trim() || !app.available} onClick={submit}><ArrowUp size={16} /></button>
+        )}
+        {(!running || input.trim()) && (
+          <button
+            className="send"
+            title={running ? "Envoyer : pris en compte à la prochaine étape (Entrée)" : "Envoyer (Entrée)"}
+            disabled={!input.trim() || !app.available}
+            onClick={submit}
+          >
+            <ArrowUp size={16} />
+          </button>
         )}
       </div>
     </div>

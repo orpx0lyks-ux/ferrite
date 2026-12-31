@@ -23,6 +23,8 @@ interface AgentStore {
   usage: { used: number; size: number; prompt: number } | null;
   /** Programmes lancés par l'agent dans cette session. */
   processes: ProcessInfo[];
+  /** Identifiants des messages envoyés en plein tour, pas encore intégrés au fil du modèle. */
+  pending: number[];
   input: string;
   /** Autres sessions où l'agent travaille ou attend une réponse. */
   background: Record<string, "running" | "waiting">;
@@ -41,7 +43,7 @@ interface AgentStore {
 
 const empty = {
   loaded: false, messages: [], operations: [], changes: [], approvals: [], outputs: {}, content: "", reasoning: "",
-  activity: "", running: false, usage: null, processes: [] as ProcessInfo[], input: "",
+  activity: "", running: false, usage: null, processes: [] as ProcessInfo[], pending: [] as number[], input: "",
 };
 
 /** Événements reçus pendant le chargement de la session. */
@@ -103,6 +105,7 @@ export const useAgent = create<AgentStore>()((set, get) => ({
       reasoning: agent.reasoning,
       activity: agent.activity,
       running: agent.running,
+      pending: agent.pending ?? [],
       input: d.session.ui_state.input ?? "",
     });
     const missed = queued.filter((e) => e.type !== "delta");
@@ -166,8 +169,11 @@ export const useAgent = create<AgentStore>()((set, get) => ({
       case "usage":
         set({ usage: { used: e.prompt_tokens + e.completion_tokens, prompt: e.prompt_tokens, size: e.context_size } });
         break;
+      case "pending":
+        set({ pending: e.ids });
+        break;
       case "finished":
-        set({ running: false, activity: "", content: "", reasoning: "", approvals: [], outputs: {} });
+        set({ running: false, activity: "", content: "", reasoning: "", approvals: [], outputs: {}, pending: [] });
         void useApp.getState().refreshSessions();
         if (e.status === "done") {
           if (resumeAfterCompact) {
@@ -192,23 +198,26 @@ export const useAgent = create<AgentStore>()((set, get) => ({
   },
 
   send: async (text) => {
-    const { sessionId, running } = get();
-    if (!sessionId || running || !text.trim()) return false;
+    const { sessionId } = get();
+    if (!sessionId || !text.trim()) return false;
     // Bloque un double envoi pendant l'éventuelle question ci-dessous.
     if (useApp.getState().dialog) return false;
     // Commande « /compact » : résumer la conversation au lieu d'envoyer un message.
     if (text.trim() === "/compact") return get().compact();
     // L'agent lit les fichiers sur le disque : lui transmettre l'état visible dans l'éditeur.
     if (!(await useEditor.getState().offerSaveAll())) return false;
-    if (get().sessionId !== sessionId || get().running) return false;
-    set({ running: true, activity: "Envoi…" });
+    if (get().sessionId !== sessionId) return false;
+    // En plein tour, le message part en file côté backend et sera intégré à la prochaine
+    // étape : l'état « en cours » ne change pas. Au repos, on passe « au travail » aussitôt.
+    const busy = get().running;
+    if (!busy) set({ running: true, activity: "Envoi…" });
     try {
       await api.send(sessionId, text);
       get().setInput("");
       void useApp.getState().refreshSessions();
       return true;
     } catch (e) {
-      set({ running: false, activity: "" });
+      if (!busy) set({ running: false, activity: "" });
       report(e);
       return false;
     }

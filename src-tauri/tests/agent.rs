@@ -281,7 +281,6 @@ async fn falls_back_to_textual_tools() {
 async fn stop_keeps_partial_answer_and_session_is_reusable() {
     let mut b = Bench::new("ask", vec![Reply::Hang("Début de rép"), text("Reprise.")]).await;
     b.agent.send(&b.id, "x").unwrap();
-    assert!(b.agent.send(&b.id, "y").is_err(), "un seul tour à la fois");
     while !matches!(b.events.recv().await.unwrap().1, AgentEvent::Delta { .. }) {}
     assert_eq!(b.agent.snapshot(&b.id).content, "Début de rép");
     b.agent.stop_and_wait(&b.id).await;
@@ -327,6 +326,39 @@ async fn revert_refuses_to_lose_later_edits_and_server_errors_are_shown() {
     assert_eq!(b.file("a.txt").unwrap(), "modifié à la main");
     assert_eq!(b.turn("y", yes).await.0, "error");
     assert!(b.db.messages(&b.id).unwrap().last().unwrap().content.contains("Loading model"));
+}
+
+/// Un message envoyé pendant que l'agent travaille est mis en file (pas refusé) et injecté
+/// à la frontière d'étape suivante : le modèle le reçoit sans que le tour en cours soit jeté.
+#[tokio::test]
+async fn message_sent_mid_turn_is_queued_and_injected() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut b = Bench::new("ask", vec![
+        call("run_command", json!({"command": "echo A"})),
+        text("Les deux sont faits."),
+    ]).await;
+    let (agent, id) = (b.agent.clone(), b.id.clone());
+    let injected = Arc::new(AtomicBool::new(false));
+    // Le tour est en pause sur la demande d'autorisation du premier outil : on envoie alors un
+    // second message. Il doit être accepté et mis en file, pas refusé « un tour à la fois ».
+    let (status, asked) = b.turn("première tâche", move |_, _| {
+        if !injected.swap(true, Ordering::SeqCst) {
+            agent.send(&id, "deuxième tâche en plein tour").expect("message mis en file, pas refusé");
+        }
+        Decision::Approve
+    }).await;
+    assert_eq!((status.as_str(), asked), ("done", 1), "un seul outil à valider, le tour aboutit");
+    // Le message injecté est présent dans la requête suivante, après le résultat de l'outil :
+    // le modèle en tient donc compte pour la suite.
+    let seen = b.requests.lock().unwrap()[1]["messages"].as_array().unwrap().iter().any(|m| {
+        m["content"].as_str().is_some_and(|c| c.contains("deuxième tâche en plein tour"))
+    });
+    assert!(seen, "le message en file est injecté dans la requête suivante");
+    // Il est enregistré comme message utilisateur dans le fil, après la première demande.
+    let msgs = b.db.messages(&b.id).unwrap();
+    assert!(msgs.iter().any(|m| m.role == Role::User && m.content.contains("deuxième tâche")));
+    // À la fin du tour, plus rien en attente.
+    assert!(b.agent.snapshot(&b.id).pending.is_empty());
 }
 
 /// Faux serveur MCP : un outil d'écho en lecture seule, un outil qui échoue, un outil lent.

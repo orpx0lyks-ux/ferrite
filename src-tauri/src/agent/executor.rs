@@ -90,11 +90,15 @@ pub struct Snapshot {
     pub reasoning: String,
     pub activity: String,
     pub approvals: Vec<ApprovalRequest>,
+    /// Messages reçus pendant le tour, en attente d'intégration au fil du modèle.
+    pub pending: Vec<i64>,
 }
 
 struct Run {
     cancel: CancellationToken,
     live: Arc<Mutex<Snapshot>>,
+    /// Messages reçus en plein tour, à injecter à la prochaine frontière d'étape.
+    queue: Arc<Mutex<VecDeque<i64>>>,
 }
 
 /// Mémoire de travail d'une session, non persistée.
@@ -144,7 +148,14 @@ impl Agent {
     }
 
     pub fn snapshot(&self, session: &str) -> Snapshot {
-        let mut s = lock(&self.runs).get(session).map(|r| lock(&r.live).clone()).unwrap_or_default();
+        let (mut s, pending) = {
+            let runs = lock(&self.runs);
+            match runs.get(session) {
+                Some(r) => (lock(&r.live).clone(), lock(&r.queue).iter().copied().collect()),
+                None => (Snapshot::default(), Vec::new()),
+            }
+        };
+        s.pending = pending;
         s.approvals = self.approvals.pending(session);
         s
     }
@@ -174,18 +185,34 @@ impl Agent {
         if text.trim().is_empty() {
             return Err(AppError::msg("Le message est vide"));
         }
+        // L'agent travaille déjà : au lieu de refuser, mettre le message en file. Comme chaque
+        // étape relit l'historique, il sera injecté à la prochaine frontière d'étape (entre deux
+        // appels d'outils), ou à défaut en fin de tour — sans jeter le travail en cours.
+        let queue = lock(&self.runs).get(session_id).map(|r| r.queue.clone());
+        if let Some(queue) = queue {
+            let message = self.db.add_message(session_id, Role::User, text.trim(), "", &[], None)?;
+            self.sink.emit(session_id, AgentEvent::Message { message: message.clone() });
+            let ids = {
+                let mut q = lock(&queue);
+                q.push_back(message.id);
+                q.iter().copied().collect()
+            };
+            self.sink.emit(session_id, AgentEvent::Pending { ids });
+            return Ok(());
+        }
         let session = self.db.session(session_id)?;
         let settings = self.db.effective_ai_settings(&session)?;
         let mcp: Vec<McpServerConfig> = self.db.settings()?.mcp_servers.into_iter().filter(|s| s.enabled).collect();
         let sandbox = Sandbox::new(session.workspace.as_ref())?;
         let cancel = CancellationToken::new();
         let live = Arc::new(Mutex::new(Snapshot { running: true, ..Default::default() }));
+        let queue = Arc::new(Mutex::new(VecDeque::<i64>::new()));
         {
             let mut runs = lock(&self.runs);
             if runs.contains_key(session_id) {
                 return Err(AppError::msg("L'agent travaille déjà dans cette session"));
             }
-            runs.insert(session_id.into(), Run { cancel: cancel.clone(), live: live.clone() });
+            runs.insert(session_id.into(), Run { cancel: cancel.clone(), live: live.clone(), queue: queue.clone() });
         }
         let (agent, id) = (self.clone(), session_id.to_string());
         // La garde libère la session même si la boucle panique.
@@ -196,7 +223,7 @@ impl Agent {
         tokio::spawn(async move {
             let mut guard = guard;
             agent.mcp.retain(&mcp).await;
-            let turn = Turn { agent: &agent, id: &id, settings, mcp, sandbox, cancel, live };
+            let turn = Turn { agent: &agent, id: &id, settings, mcp, sandbox, cancel, live, queue };
             guard.status = match turn.run().await {
                 Ok(()) => "done",
                 Err(AppError::Cancelled) => "interrupted",
@@ -233,7 +260,11 @@ impl Agent {
             if runs.contains_key(session_id) {
                 return Err(AppError::msg("L'agent travaille déjà dans cette session"));
             }
-            runs.insert(session_id.into(), Run { cancel: cancel.clone(), live: live.clone() });
+            runs.insert(session_id.into(), Run {
+                cancel: cancel.clone(),
+                live: live.clone(),
+                queue: Arc::new(Mutex::new(VecDeque::new())),
+            });
         }
         let (agent, id) = (self.clone(), session_id.to_string());
         let guard = RunGuard { agent: agent.clone(), session: id.clone(), status: "error" };
@@ -366,11 +397,29 @@ struct Turn<'a> {
     sandbox: Sandbox,
     cancel: CancellationToken,
     live: Arc<Mutex<Snapshot>>,
+    /// Messages reçus en plein tour, à injecter à la prochaine frontière d'étape.
+    queue: Arc<Mutex<VecDeque<i64>>>,
 }
 
 impl Turn<'_> {
     fn emit(&self, e: AgentEvent) {
         self.agent.sink.emit(self.id, e);
+    }
+
+    /// Y a-t-il un message reçu en plein tour, pas encore intégré ?
+    fn has_pending(&self) -> bool {
+        !lock(&self.queue).is_empty()
+    }
+
+    /// Marque comme intégrés les messages reçus depuis la dernière étape : ils sont déjà dans
+    /// l'historique, donc le prochain `ask` les enverra au modèle. On vide la file et on
+    /// l'annonce à l'interface (le fil passe de « en attente » à intégré).
+    fn consume_pending(&self) {
+        if lock(&self.queue).is_empty() {
+            return;
+        }
+        lock(&self.queue).clear();
+        self.emit(AgentEvent::Pending { ids: Vec::new() });
     }
 
     fn activity(&self, label: &str) {
@@ -400,6 +449,9 @@ impl Turn<'_> {
         // Nombre d'avertissements « tu boucles » déjà donnés dans ce tour.
         let mut nudges: u32 = 0;
         for _ in 0..self.settings.max_steps {
+            // Message(s) reçu(s) depuis la dernière étape : les intégrer avant d'interroger le
+            // modèle. Déjà en base, ils seront envoyés par l'`ask` ci-dessous.
+            self.consume_pending();
             let done = self.ask(&client).await?;
             // Taux de remplissage de l'ENTRÉE rapporté par le serveur : c'est lui qui grossit
             // d'un tour à l'autre et finit par déborder la fenêtre. La sortie est volatile et
@@ -450,8 +502,13 @@ impl Turn<'_> {
                     let m = "Réponse coupée : la longueur maximale est atteinte. Augmenter « Réponse maximale » ou \
                              demander de continuer.";
                     self.agent.notice(self.id, m);
-                } else if text.trim().is_empty() {
+                } else if text.trim().is_empty() && !self.has_pending() {
                     return Err(AppError::msg("Le modèle a renvoyé une réponse vide. Reformuler ou relancer la demande."));
+                }
+                // Un message est arrivé pendant cette réponse finale : poursuivre la boucle pour
+                // que le modèle en tienne compte, au lieu de clore le tour.
+                if self.has_pending() {
+                    continue;
                 }
                 return Ok(());
             }

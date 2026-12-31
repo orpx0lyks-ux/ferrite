@@ -31,6 +31,9 @@ pub enum AgentEvent {
     ApprovalResolved { id: String },
     Change { change: Change },
     Usage { prompt_tokens: u64, completion_tokens: u64, context_size: u32 },
+    /// Messages envoyés pendant que l'agent travaille, pas encore intégrés au fil du
+    /// modèle (identifiants). Une liste vide signifie que tout est intégré.
+    Pending { ids: Vec<i64> },
     /// Programmes lancés par l'agent, encore suivis.
     Processes { list: Vec<crate::automation::ProcessInfo> },
     Finished { status: String },
