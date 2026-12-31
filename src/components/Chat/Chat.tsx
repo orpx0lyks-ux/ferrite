@@ -13,7 +13,7 @@ import { PATH_DRAG, TAB_DRAG, insertAt, mention } from "../../services/pathDrag"
 import { useEditor } from "../../stores/editor";
 
 export function Chat() {
-  const { messages, operations, content, reasoning, activity, running, approvals, loaded } = useAgent();
+  const { messages, operations, content, reasoning, activity, running, startedAt, approvals, loaded } = useAgent();
   const scroller = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
@@ -74,7 +74,7 @@ export function Chat() {
             </div>
           )}
           {approvals.map((a) => <Approval key={a.id} request={a} />)}
-          {running && !approvals.length && <div className="activity"><i className="pulse" /> {activity || "Au travail…"}</div>}
+          {running && !approvals.length && <ActivityTimer activity={activity} startedAt={startedAt} />}
         </div>
         {!pinned && (
           <button className="to-bottom icon" title="Aller en bas" onClick={() => follow(true)}><ArrowDown size={16} /></button>
@@ -85,6 +85,31 @@ export function Chat() {
       <Composer />
     </div>
   );
+}
+
+/** Libellé d'activité suivi du temps écoulé depuis le début du tour, rafraîchi chaque seconde. */
+function ActivityTimer({ activity, startedAt }: { activity: string; startedAt: number | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [startedAt]);
+  const secs = startedAt === null ? 0 : Math.max(0, Math.floor((now - startedAt) / 1000));
+  return (
+    <div className="activity">
+      <i className="pulse" /> {activity || "Au travail…"}
+      {startedAt !== null && <span className="elapsed">{formatElapsed(secs)}</span>}
+    </div>
+  );
+}
+
+function formatElapsed(secs: number): string {
+  if (secs < 60) return `${secs}s`;
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  if (m < 60) return `${m}min ${s}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}min`;
 }
 
 function Composer() {

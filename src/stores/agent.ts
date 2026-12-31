@@ -20,6 +20,8 @@ interface AgentStore {
   reasoning: string;
   activity: string;
   running: boolean;
+  /** Instant (ms) du début du tour courant, pour afficher le temps écoulé. Null au repos. */
+  startedAt: number | null;
   usage: { used: number; size: number; prompt: number } | null;
   /** Programmes lancés par l'agent dans cette session. */
   processes: ProcessInfo[];
@@ -43,7 +45,7 @@ interface AgentStore {
 
 const empty = {
   loaded: false, messages: [], operations: [], changes: [], approvals: [], outputs: {}, content: "", reasoning: "",
-  activity: "", running: false, usage: null, processes: [] as ProcessInfo[], pending: [] as number[], input: "",
+  activity: "", running: false, startedAt: null as number | null, usage: null, processes: [] as ProcessInfo[], pending: [] as number[], input: "",
 };
 
 /** Événements reçus pendant le chargement de la session. */
@@ -105,6 +107,9 @@ export const useAgent = create<AgentStore>()((set, get) => ({
       reasoning: agent.reasoning,
       activity: agent.activity,
       running: agent.running,
+      // Le backend ne transmet pas l'instant de début : à la réouverture d'un tour en cours,
+      // on repart de maintenant (approximation) pour que le chrono tourne quand même.
+      startedAt: agent.running ? Date.now() : null,
       pending: agent.pending ?? [],
       input: d.session.ui_state.input ?? "",
     });
@@ -134,6 +139,8 @@ export const useAgent = create<AgentStore>()((set, get) => ({
           messages: upsert(s.messages, e.message),
           ...(e.message.role === "assistant" ? { content: "", reasoning: "" } : {}),
           ...(e.message.role === "user" ? { running: true } : {}),
+          // Début d'un tour depuis le repos : démarrer le chrono.
+          ...(e.message.role === "user" && !s.running ? { startedAt: Date.now() } : {}),
         });
         break;
       case "delta":
@@ -173,7 +180,7 @@ export const useAgent = create<AgentStore>()((set, get) => ({
         set({ pending: e.ids });
         break;
       case "finished":
-        set({ running: false, activity: "", content: "", reasoning: "", approvals: [], outputs: {}, pending: [] });
+        set({ running: false, startedAt: null, activity: "", content: "", reasoning: "", approvals: [], outputs: {}, pending: [] });
         void useApp.getState().refreshSessions();
         if (e.status === "done") {
           if (resumeAfterCompact) {
@@ -210,7 +217,7 @@ export const useAgent = create<AgentStore>()((set, get) => ({
     // En plein tour, le message part en file côté backend et sera intégré à la prochaine
     // étape : l'état « en cours » ne change pas. Au repos, on passe « au travail » aussitôt.
     const busy = get().running;
-    if (!busy) set({ running: true, activity: "Envoi…" });
+    if (!busy) set({ running: true, activity: "Envoi…", startedAt: Date.now() });
     try {
       await api.send(sessionId, text);
       get().setInput("");
@@ -227,7 +234,7 @@ export const useAgent = create<AgentStore>()((set, get) => ({
     const { sessionId, running } = get();
     if (!sessionId || running) return false;
     if (useApp.getState().dialog) return false;
-    set({ running: true, activity: "Compactage…" });
+    set({ running: true, activity: "Compactage…", startedAt: Date.now() });
     try {
       await api.compact(sessionId);
       get().setInput("");

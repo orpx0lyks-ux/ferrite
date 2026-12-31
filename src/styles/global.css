@@ -154,6 +154,7 @@ textarea { resize: none; }
 .summary-block[open] > summary { margin-bottom: 6px; }
 .summary-block svg { flex: none; }
 .activity { display: flex; align-items: center; gap: 9px; color: var(--text-2); }
+.activity .elapsed { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.4s infinite; }
 .to-bottom { position: sticky; bottom: 10px; display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; z-index: 2; margin: 0 14px 0 auto; background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: 50%; }
 
