@@ -39,7 +39,8 @@ appelle web_search, puis page open sur un résultat pour lire la page.
 - Ne crée un commit que si l'utilisateur le demande.
 - Termine par un court résumé : ce qui a changé, ce qui a été vérifié, ce qui reste. N'affirme jamais qu'un test passe \
 sans l'avoir exécuté.
-- Réponds dans la langue de l'utilisateur.",
+- Réponds toujours dans la langue de l'utilisateur, même lorsque les résultats de web_search, les pages web ou \
+la sortie des outils sont dans une autre langue : traduis et résume dans sa langue, ne recopie pas l'anglais.",
         model = crate::models::find(&s.model).map(|m| m.label).unwrap_or(&s.model),
         root = sb.root().display(),
         project = if project.is_empty() { "indéterminé" } else { &project },
