@@ -225,6 +225,11 @@ pub async fn agent_compact(st: St<'_>, session: String) -> Result<()> {
     st.agent.compact(&session)
 }
 
+#[tauri::command]
+pub async fn agent_web_search(st: St<'_>, session: String, query: String) -> Result<()> {
+    st.agent.web_search(&session, &query)
+}
+
 #[tauri::command(async)]
 pub fn agent_stop(st: St, session: String) {
     st.agent.stop(&session)

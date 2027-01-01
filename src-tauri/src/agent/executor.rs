@@ -182,6 +182,24 @@ impl Agent {
 
     /// Enregistre la demande et lance la boucle en arrière-plan.
     pub fn send(self: &Arc<Self>, session_id: &str, text: &str) -> Result<()> {
+        self.start(session_id, text, None)
+    }
+
+    /// Lance un tour « /web » : une recherche web forcée, exécutée avant toute réponse du modèle.
+    pub fn web_search(self: &Arc<Self>, session_id: &str, query: &str) -> Result<()> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Err(AppError::msg("Indiquer ce qu'il faut chercher, par exemple : /web dernière version de tauri"));
+        }
+        let call = ToolCall {
+            id: crate::sessions::new_id(),
+            name: "web_search".into(),
+            arguments: serde_json::json!({ "query": query }),
+        };
+        self.start(session_id, &format!("Recherche web : {query}"), Some(call))
+    }
+
+    fn start(self: &Arc<Self>, session_id: &str, text: &str, forced: Option<ToolCall>) -> Result<()> {
         if text.trim().is_empty() {
             return Err(AppError::msg("Le message est vide"));
         }
@@ -190,7 +208,13 @@ impl Agent {
         // appels d'outils), ou à défaut en fin de tour — sans jeter le travail en cours.
         let queue = lock(&self.runs).get(session_id).map(|r| r.queue.clone());
         if let Some(queue) = queue {
-            let message = self.db.add_message(session_id, Role::User, text.trim(), "", &[], None)?;
+            // En plein tour, impossible de forcer un appel d'outil : on demande explicitement la
+            // recherche dans le message mis en file.
+            let body = match &forced {
+                Some(c) => format!("Utilise l'outil web_search pour « {} ».", c.arguments["query"].as_str().unwrap_or("")),
+                None => text.trim().to_string(),
+            };
+            let message = self.db.add_message(session_id, Role::User, &body, "", &[], None)?;
             self.sink.emit(session_id, AgentEvent::Message { message: message.clone() });
             let ids = {
                 let mut q = lock(&queue);
@@ -223,7 +247,7 @@ impl Agent {
         tokio::spawn(async move {
             let mut guard = guard;
             agent.mcp.retain(&mcp).await;
-            let turn = Turn { agent: &agent, id: &id, settings, mcp, sandbox, cancel, live, queue };
+            let turn = Turn { agent: &agent, id: &id, settings, mcp, sandbox, cancel, live, queue, forced };
             guard.status = match turn.run().await {
                 Ok(()) => "done",
                 Err(AppError::Cancelled) => "interrupted",
@@ -399,6 +423,8 @@ struct Turn<'a> {
     live: Arc<Mutex<Snapshot>>,
     /// Messages reçus en plein tour, à injecter à la prochaine frontière d'étape.
     queue: Arc<Mutex<VecDeque<i64>>>,
+    /// Appel d'outil à exécuter d'office au tout début du tour (commande « /web »).
+    forced: Option<ToolCall>,
 }
 
 impl Turn<'_> {
@@ -448,6 +474,13 @@ impl Turn<'_> {
         let mut recent: VecDeque<Recent> = VecDeque::new();
         // Nombre d'avertissements « tu boucles » déjà donnés dans ce tour.
         let mut nudges: u32 = 0;
+        // Commande « /web » : lancer la recherche d'office, puis laisser le modèle exploiter les
+        // résultats (déjà en base comme message d'outil) au premier tour de boucle ci-dessous.
+        if let Some(call) = self.forced.clone() {
+            let m = self.agent.db.add_message(self.id, Role::Assistant, "", "", std::slice::from_ref(&call), None)?;
+            self.emit(AgentEvent::Message { message: m.clone() });
+            self.execute(m.id, call, Ok(()), false).await?;
+        }
         for _ in 0..self.settings.max_steps {
             // Message(s) reçu(s) depuis la dernière étape : les intégrer avant d'interroger le
             // modèle. Déjà en base, ils seront envoyés par l'`ask` ci-dessous.

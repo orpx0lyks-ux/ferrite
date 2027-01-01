@@ -38,6 +38,8 @@ interface AgentStore {
   send: (text: string) => Promise<boolean>;
   /** Résume la conversation et repart du résumé (commande « /compact »). */
   compact: () => Promise<boolean>;
+  /** Force une recherche web, exécutée avant la réponse du modèle (commande « /web »). */
+  webSearch: (query: string) => Promise<boolean>;
   stop: () => Promise<void>;
   decide: (r: ApprovalRequest, d: Decision) => Promise<void>;
   review: (ids: string[], accept: boolean) => Promise<void>;
@@ -211,6 +213,9 @@ export const useAgent = create<AgentStore>()((set, get) => ({
     if (useApp.getState().dialog) return false;
     // Commande « /compact » : résumer la conversation au lieu d'envoyer un message.
     if (text.trim() === "/compact") return get().compact();
+    // Commande « /web <requête> » : forcer une recherche web.
+    const web = text.trim().match(/^\/web\s+(\S[\s\S]*)$/i);
+    if (web) return get().webSearch(web[1].trim());
     // L'agent lit les fichiers sur le disque : lui transmettre l'état visible dans l'éditeur.
     if (!(await useEditor.getState().offerSaveAll())) return false;
     if (get().sessionId !== sessionId) return false;
@@ -242,6 +247,25 @@ export const useAgent = create<AgentStore>()((set, get) => ({
       return true;
     } catch (e) {
       set({ running: false, activity: "" });
+      report(e);
+      return false;
+    }
+  },
+
+  webSearch: async (query) => {
+    const { sessionId } = get();
+    if (!sessionId || !query.trim()) return false;
+    if (useApp.getState().dialog) return false;
+    // Au repos, on passe « au travail » aussitôt ; en plein tour, la recherche est mise en file.
+    const busy = get().running;
+    if (!busy) set({ running: true, activity: "Recherche web…", startedAt: Date.now() });
+    try {
+      await api.webSearch(sessionId, query);
+      get().setInput("");
+      void useApp.getState().refreshSessions();
+      return true;
+    } catch (e) {
+      if (!busy) set({ running: false, activity: "", startedAt: null });
       report(e);
       return false;
     }

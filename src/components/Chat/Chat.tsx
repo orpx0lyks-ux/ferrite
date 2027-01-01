@@ -178,7 +178,7 @@ function Composer() {
       ) : (
         <textarea
           ref={area} rows={2} value={input} disabled={!app.available} aria-label="Message à l'agent"
-          placeholder={app.available ? "Décrire une tâche (Markdown accepté). Maj+Entrée : nouvelle ligne" : "Dossier du projet introuvable"}
+          placeholder={app.available ? "Décrire une tâche (Markdown accepté). Maj+Entrée : nouvelle ligne · /web pour chercher sur le web" : "Dossier du projet introuvable"}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

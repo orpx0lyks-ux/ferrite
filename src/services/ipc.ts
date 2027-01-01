@@ -45,6 +45,7 @@ export const api = {
 
   send: (session: string, text: string) => invoke<void>("agent_send", { session, text }),
   compact: (session: string) => invoke<void>("agent_compact", { session }),
+  webSearch: (session: string, query: string) => invoke<void>("agent_web_search", { session, query }),
   stop: (session: string) => invoke<void>("agent_stop", { session }),
   decide: (id: string, decision: Decision) => invoke<void>("agent_decide", { id, decision }),
   processes: (session: string) => invoke<ProcessInfo[]>("agent_processes", { session }),
