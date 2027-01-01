@@ -93,6 +93,7 @@ impl ToolContext {
             "git_status" | "git_diff" | "git_log" | "git_commit" => self.git(c).await,
             "process" => self.process(a).await,
             "page" => self.page(a).await,
+            "web_search" => self.web_search(a).await,
             "mcp_tools" => self.mcp_tools(s("server"), s("query")).await,
             "mcp_call" => self.mcp_call(s("server"), s("tool"), a.get("arguments").cloned()).await,
             // Parcours du projet : potentiellement longs, exécutés hors du fil asynchrone.
@@ -855,6 +856,75 @@ impl ToolContext {
             }
         };
         Ok(format!("{note}{}", page.snapshot().await?))
+    }
+
+    /// Cherche sur le web dans le navigateur de test et renvoie les meilleurs résultats en texte.
+    async fn web_search(&mut self, a: &Value) -> ToolResult {
+        /// Extrait titre, adresse et extrait des résultats (DuckDuckGo « lite » ou « html »),
+        /// en décodant l'adresse réelle cachée dans le lien de redirection (`uddg`).
+        const SEARCH_JS: &str = r#"(() => {
+  const dec = (href) => {
+    try { const u = new URL(href, location.href); const d = u.searchParams.get('uddg'); return d ? decodeURIComponent(d) : u.href; }
+    catch (e) { return href; }
+  };
+  const clean = (t) => (t || '').replace(/\s+/g, ' ').trim();
+  const out = [];
+  const lite = [...document.querySelectorAll('a.result-link')];
+  if (lite.length) {
+    const snips = [...document.querySelectorAll('.result-snippet')];
+    lite.forEach((a, i) => out.push({ title: clean(a.innerText), url: dec(a.getAttribute('href') || ''), snippet: clean(snips[i] && snips[i].innerText) }));
+    return out;
+  }
+  for (const r of document.querySelectorAll('.result, .web-result')) {
+    const a = r.querySelector('a.result__a') || r.querySelector('a[href]');
+    if (!a) continue;
+    const s = r.querySelector('.result__snippet');
+    out.push({ title: clean(a.innerText), url: dec(a.getAttribute('href') || ''), snippet: clean(s && s.innerText) });
+  }
+  return out;
+})()"#;
+
+        let query = a["query"].as_str().unwrap_or("").trim().to_string();
+        if query.is_empty() {
+            return fail("web_search : indiquer `query`");
+        }
+        let count = a["count"].as_u64().unwrap_or(8).clamp(1, 15) as usize;
+        // DuckDuckGo « lite » : HTML simple, sans script ni cookies, lisible dans le navigateur de test.
+        let url = reqwest::Url::parse_with_params("https://lite.duckduckgo.com/lite/", &[("q", query.as_str())])
+            .map_err(|e| AppError::msg(format!("Requête invalide : {e}")))?
+            .to_string();
+        self.allow_url(&url).await?;
+        self.emit(AgentEvent::Activity { label: format!("Recherche web « {query} »…") });
+        let page = self.page_handle(automation::BROWSER).await?;
+        page.navigate(&url).await?;
+        // La page peut mettre un instant à être prête ; on réessaie jusqu'à avoir des résultats.
+        let mut items = Vec::new();
+        for _ in 0..8 {
+            items = page.cdp.eval(SEARCH_JS).await?.as_array().cloned().unwrap_or_default();
+            if !items.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        if items.is_empty() {
+            return Ok(format!(
+                "Aucun résultat pour « {query} ». Réessayer avec d'autres mots-clés, ou ouvrir directement une \
+                 page avec page open."
+            ));
+        }
+        let mut out = format!("Résultats web pour « {query} » :\n\n");
+        for (i, r) in items.iter().take(count).enumerate() {
+            let title = r["title"].as_str().unwrap_or("").trim();
+            let link = r["url"].as_str().unwrap_or("").trim();
+            let snippet = r["snippet"].as_str().unwrap_or("").trim();
+            out.push_str(&format!("{}. {}\n   {link}\n", i + 1, if title.is_empty() { "(sans titre)" } else { title }));
+            if !snippet.is_empty() {
+                out.push_str(&format!("   {}\n", first_chars(snippet, 300)));
+            }
+            out.push('\n');
+        }
+        out.push_str("Pour lire une page : page open <adresse>.");
+        Ok(out)
     }
 
     /// Page de la cible ; une connexion perdue (application relancée) est refaite une fois.

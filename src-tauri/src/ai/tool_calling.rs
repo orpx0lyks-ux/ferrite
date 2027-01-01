@@ -154,7 +154,8 @@ const TOOLS: &[Spec] = &[
          lancée avec inspect. action = open (aller à `url`), snapshot (lire la page : texte et éléments \
          numérotés [e12], erreurs de console), click (`ref` ou `text`), type (écrire `text` dans le champ `ref`, \
          `submit` pour Entrée), key (`key` : Enter, Tab, Escape, ArrowDown, Ctrl+S…), wait (attendre que `text` \
-         apparaisse, ou disparaisse avec `gone`), close. Chaque action rend la page à jour.",
+         apparaisse, ou disparaisse avec `gone`), close. Chaque action rend la page à jour. `open` accepte aussi une adresse web publique \
+         (documentation, résultat de web_search) ; le premier accès à un site demande l'accord de l'utilisateur.",
         &[
             ("action", "string", "open, snapshot, click, type, key, wait ou close", true),
             ("target", "string", "« browser » (défaut) ou le nom d'un processus lancé avec inspect", false),
@@ -165,6 +166,17 @@ const TOOLS: &[Spec] = &[
             ("submit", "boolean", "type : appuyer sur Entrée après la saisie", false),
             ("gone", "boolean", "wait : attendre la disparition du texte", false),
             ("timeout_s", "integer", "wait : délai en secondes (défaut 10)", false),
+        ],
+    ),
+    (
+        "web_search",
+        "Cherche sur le web dans le navigateur de test et renvoie les meilleurs résultats (titre, adresse, \
+         extrait). Utile pour la documentation, les messages d'erreur, les versions de bibliothèques. \
+         Ensuite, lire une page avec « page open <adresse> ». La première recherche demande l'accord de \
+         l'utilisateur pour aller sur le web.",
+        &[
+            ("query", "string", "Ce qu'il faut chercher", true),
+            ("count", "integer", "Nombre de résultats (défaut 8, max 15)", false),
         ],
     ),
     (
@@ -506,7 +518,7 @@ mod tests {
         validate(raw("git_status", "")).1.unwrap();
         let (c, _) = validate(raw("git_commit", r#"{"message":"m","paths":"a, b"}"#));
         assert_eq!(c.arguments["paths"], json!(["a", "b"]));
-        assert_eq!(definitions().as_array().unwrap().len(), 27);
-        assert_eq!(definitions_for(false).as_array().unwrap().len(), 25);
+        assert_eq!(definitions().as_array().unwrap().len(), 28);
+        assert_eq!(definitions_for(false).as_array().unwrap().len(), 26);
     }
 }

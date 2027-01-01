@@ -923,6 +923,7 @@ fn summarize(c: &ToolCall) -> String {
             };
             format!("{what}{on}")
         }
+        "web_search" => format!("Recherche web « {} »", a("query")),
         other => other.to_string(),
     }
 }
